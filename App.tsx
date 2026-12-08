@@ -1,0 +1,161 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Animated, Platform, StyleSheet, View } from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
+import { AppProvider, useApp } from './src/context/AppContext';
+import { ThemeBackground } from './src/components/ThemeBackground';
+import { HeaderBar } from './src/components/HeaderBar';
+import { BottomNav } from './src/components/BottomNav';
+import { DrawerMenu } from './src/components/DrawerMenu';
+import { AppLockOverlay } from './src/components/AppLockOverlay';
+import { SplashScreen } from './src/screens/SplashScreen';
+import { HomeScreen } from './src/screens/HomeScreen';
+import { ScanScreen } from './src/screens/ScanScreen';
+import { OrbScreen } from './src/screens/OrbScreen';
+import { MemoryScreen } from './src/screens/MemoryScreen';
+import { ChatScreen } from './src/screens/ChatScreen';
+import { GeminiAIScreen } from './src/screens/GeminiAIScreen';
+import { DocumentsScreen } from './src/screens/DocumentsScreen';
+import { PhotosScreen } from './src/screens/PhotosScreen';
+import { BrowserScreen } from './src/screens/BrowserScreen';
+import { GamesScreen } from './src/screens/GamesScreen';
+import { RulesScreen } from './src/screens/RulesScreen';
+import { SettingsScreen } from './src/screens/SettingsScreen';
+import { ActiveRoute } from './src/types/app';
+
+const USE_NATIVE_DRIVER = Platform.OS !== 'web';
+
+const SCREEN_TITLES: Record<ActiveRoute, string> = {
+  Home: 'Dashboard',
+  Scan: 'Smart Scan',
+  Orb: 'Live Voice Orb',
+  Memory: 'Memory Vault',
+  Chat: 'Live Chat',
+  GeminiAI: 'Gemini AI',
+  Documents: 'Documents Q&A',
+  Photos: 'Photos',
+  Browser: 'Mini Browser',
+  Games: 'Games with Hasi',
+  Rules: 'Hasi Rules',
+  Settings: 'Settings',
+};
+
+const MainShell: React.FC = () => {
+  const { activeRoute, settings, isLocked } = useApp();
+
+  const renderScreen = () => {
+    switch (activeRoute) {
+      case 'Home':
+        return <HomeScreen />;
+      case 'Scan':
+        return <ScanScreen />;
+      case 'Orb':
+        return <OrbScreen />;
+      case 'Memory':
+        return <MemoryScreen />;
+      case 'Chat':
+        return <ChatScreen />;
+      case 'GeminiAI':
+        return <GeminiAIScreen />;
+      case 'Documents':
+        return <DocumentsScreen />;
+      case 'Photos':
+        return <PhotosScreen />;
+      case 'Browser':
+        return <BrowserScreen />;
+      case 'Games':
+        return <GamesScreen />;
+      case 'Rules':
+        return <RulesScreen />;
+      case 'Settings':
+        return <SettingsScreen />;
+    }
+  };
+
+  return (
+    <ThemeBackground
+      mode="app"
+      themePreset={settings.advanced.theme}
+      showSparkles={settings.advanced.appearance.showSparkles}
+      showClouds={settings.advanced.appearance.showClouds}
+    >
+      <SafeAreaView style={styles.safeArea}>
+        <HeaderBar title={SCREEN_TITLES[activeRoute]} />
+        <View style={styles.screenBody}>{renderScreen()}</View>
+        <BottomNav />
+      </SafeAreaView>
+
+      <DrawerMenu />
+      {isLocked && <AppLockOverlay />}
+    </ThemeBackground>
+  );
+};
+
+export default function App() {
+  // Show Splash ONLY once at app launch, then fade smoothly (0.6s) into MainShell
+  const [showSplash, setShowSplash] = useState(true);
+  const splashOpacity = useRef(new Animated.Value(1)).current;
+  const mainOpacity = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    const id = 'hasi-google-fonts';
+    if (document.getElementById(id)) return;
+    const link = document.createElement('link');
+    link.id = id;
+    link.rel = 'stylesheet';
+    link.href =
+      'https://fonts.googleapis.com/css2?family=Dancing+Script:ital,wght@0,600;1,700&family=Pacifico&family=Quicksand:wght@500;600;700&display=swap';
+    document.head.appendChild(link);
+  }, []);
+
+  const handleSplashFinish = useCallback(() => {
+    Animated.parallel([
+      Animated.timing(splashOpacity, {
+        toValue: 0,
+        duration: 600,
+        useNativeDriver: USE_NATIVE_DRIVER,
+      }),
+      Animated.timing(mainOpacity, {
+        toValue: 1,
+        duration: 600,
+        useNativeDriver: USE_NATIVE_DRIVER,
+      }),
+    ]).start(() => {
+      setShowSplash(false);
+    });
+  }, [splashOpacity, mainOpacity]);
+
+  return (
+    <SafeAreaProvider>
+      <AppProvider>
+        <StatusBar style="dark" />
+        <View style={styles.root}>
+          <Animated.View style={[StyleSheet.absoluteFill, { opacity: mainOpacity }]}>
+            <MainShell />
+          </Animated.View>
+
+          {showSplash && (
+            <Animated.View
+              style={[StyleSheet.absoluteFill, { opacity: splashOpacity }]}
+            >
+              <SplashScreen onFinish={handleSplashFinish} />
+            </Animated.View>
+          )}
+        </View>
+      </AppProvider>
+    </SafeAreaProvider>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+  },
+  safeArea: {
+    flex: 1,
+  },
+  screenBody: {
+    flex: 1,
+  },
+});
