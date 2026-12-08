@@ -3,3 +3,4 @@ minimumReleaseAgeExclude:
 allowBuilds:
   dtrace-provider: false
   protobufjs: false
+shamefullyHoist: true
