@@ -14,12 +14,25 @@ export type LiveConnectionState =
   | 'connected'
   | 'error';
 
+export interface LiveToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface LiveFunctionResponse {
+  id: string;
+  name: string;
+  response: Record<string, unknown>;
+}
+
 export interface LiveSessionCallbacks {
   onStateChange?: (state: LiveConnectionState, detail?: string) => void;
   onAudioChunk?: (base64Pcm24k: string, mimeType: string) => void;
   onInputTranscript?: (text: string) => void;
   onOutputTranscript?: (text: string) => void;
   onTextPart?: (text: string) => void;
+  onToolCall?: (calls: LiveToolCall[]) => Promise<LiveFunctionResponse[]>;
   onInterrupted?: () => void;
   onTurnComplete?: () => void;
   onError?: (errorMessage: string) => void;
@@ -39,9 +52,142 @@ export interface KeyValidationResult {
 }
 
 /**
- * Validates the user's Gemini API key against the official Gemini v1beta API
- * and confirms access to the Gemini 3.8 Live model before activating AI features.
+ * Function declarations allowing Gemini 3.8 Live to control device actions
+ * strictly according to the user's granted App Permissions.
  */
+const HASI_PHONE_TOOLS = [
+  {
+    functionDeclarations: [
+      {
+        name: 'make_phone_call',
+        description:
+          'Dials a phone call to a phone number or contact name (requires Phone permission, and Contacts permission for names).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            target: {
+              type: 'STRING',
+              description: 'Phone number or contact name to call',
+            },
+          },
+          required: ['target'],
+        },
+      },
+      {
+        name: 'send_sms',
+        description:
+          'Opens an SMS message composer to a phone number or contact name (requires SMS permission).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            target: {
+              type: 'STRING',
+              description: 'Phone number or contact name',
+            },
+            message: {
+              type: 'STRING',
+              description: 'SMS text body',
+            },
+          },
+          required: ['target', 'message'],
+        },
+      },
+      {
+        name: 'search_contacts',
+        description:
+          'Searches device phone contacts by name (requires Contacts permission).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            query: {
+              type: 'STRING',
+              description: 'Name to search in contacts',
+            },
+          },
+          required: ['query'],
+        },
+      },
+      {
+        name: 'get_location_and_weather',
+        description:
+          'Gets current GPS city/location and live weather (requires Location permission).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {},
+        },
+      },
+      {
+        name: 'play_music',
+        description:
+          'Opens the user preferred Music app to play or search a song (requires Audio permission).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            query: {
+              type: 'STRING',
+              description: 'Song name, mood, or artist',
+            },
+          },
+          required: ['query'],
+        },
+      },
+      {
+        name: 'schedule_reminder',
+        description:
+          'Schedules a real local phone notification reminder (requires Notifications permission).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            title: { type: 'STRING', description: 'Reminder title' },
+            body: { type: 'STRING', description: 'Reminder message' },
+            secondsFromNow: {
+              type: 'NUMBER',
+              description: 'Delay in seconds before notification fires',
+            },
+          },
+          required: ['title', 'body', 'secondsFromNow'],
+        },
+      },
+      {
+        name: 'open_website',
+        description: 'Opens a webpage URL in the Hasi browser or device browser.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            url: { type: 'STRING', description: 'Full URL to open' },
+          },
+          required: ['url'],
+        },
+      },
+      {
+        name: 'trigger_emergency_sos',
+        description:
+          'Triggers Emergency SOS alert to the saved SOS contact with GPS location if available.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {},
+        },
+      },
+      {
+        name: 'save_memory',
+        description: 'Saves a persistent note or preference into Hasi Memory Vault.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            title: { type: 'STRING', description: 'Short memory title' },
+            content: { type: 'STRING', description: 'Memory content' },
+            category: {
+              type: 'STRING',
+              description: 'One of Personal, Preference, Fact, Reminder',
+            },
+          },
+          required: ['title', 'content'],
+        },
+      },
+    ],
+  },
+];
+
 export async function validateGeminiApiKey(
   rawKey: string
 ): Promise<KeyValidationResult> {
@@ -72,7 +218,6 @@ export async function validateGeminiApiKey(
       };
     }
 
-    // Fallback check against /models list in case model metadata route returns 404 for key permissions
     let errorDetail = `HTTP ${resp.status}`;
     try {
       const errJson = await resp.json();
@@ -80,7 +225,7 @@ export async function validateGeminiApiKey(
         errorDetail = errJson.error.message;
       }
     } catch {
-      // ignore JSON parse issues
+      // ignore
     }
 
     if (resp.status === 400 || resp.status === 401 || resp.status === 403) {
@@ -90,7 +235,6 @@ export async function validateGeminiApiKey(
       };
     }
 
-    // If model lookup returned 404, verify key validity with /models and test Live setup handshake
     if (resp.status === 404) {
       const listResp = await fetch(
         `${GEMINI_REST_BASE}/models?key=${encodeURIComponent(apiKey)}`
@@ -121,10 +265,6 @@ export async function validateGeminiApiKey(
   }
 }
 
-/**
- * Performs a real WebSocket BidiGenerateContentSetup handshake to confirm
- * the key can open a Gemini 3.8 Live session and receive `setupComplete`.
- */
 function testLiveSetupHandshake(apiKey: string): Promise<KeyValidationResult> {
   return new Promise((resolve) => {
     let settled = false;
@@ -174,19 +314,12 @@ function testLiveSetupHandshake(apiKey: string): Promise<KeyValidationResult> {
           });
         }
       } catch {
-        // wait for next frame or close
+        // wait
       }
     };
 
     ws.onerror = () => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        resolve({
-          valid: false,
-          message: 'WebSocket error while connecting to Gemini 3.8 Live.',
-        });
-      }
+      // Wait briefly for onclose to report code/reason if available
     };
 
     ws.onclose = (event) => {
@@ -218,7 +351,8 @@ async function extractWsMessageText(data: unknown): Promise<string> {
 /**
  * Bidirectional WebSocket client for Google's Gemini 3.8 Live API (`BidiGenerateContent`).
  * Supports real-time 16 kHz PCM audio input, 24 kHz PCM audio output,
- * input/output audio transcription, multimodal image input, and document-grounded text turns.
+ * input/output transcription, multimodal image frames, document-grounded text turns,
+ * and bidirectional tool/function calling for permission-gated phone control.
  */
 export class GeminiLiveClient {
   private ws: WebSocket | null = null;
@@ -226,6 +360,7 @@ export class GeminiLiveClient {
   private callbacks: LiveSessionCallbacks = {};
   private setupResolve: (() => void) | null = null;
   private setupReject: ((err: Error) => void) | null = null;
+  private lastWsErrorDetail: string | null = null;
 
   public getState(): LiveConnectionState {
     return this.state;
@@ -259,6 +394,7 @@ export class GeminiLiveClient {
 
     this.disconnect();
     this.callbacks = callbacks;
+    this.lastWsErrorDetail = null;
     this.setState('connecting', 'Connecting to Gemini 3.8 Live...');
 
     const wsUrl = `${GEMINI_WS_ENDPOINT}?key=${encodeURIComponent(apiKey)}`;
@@ -277,7 +413,7 @@ export class GeminiLiveClient {
           this.setupReject = null;
           this.disconnect();
         }
-      }, 12000);
+      }, 15000);
 
       const clearTimer = () => {
         if (setupTimeout) {
@@ -303,6 +439,7 @@ export class GeminiLiveClient {
                 },
               },
             },
+            tools: HASI_PHONE_TOOLS,
             inputAudioTranscription: {},
             outputAudioTranscription: {},
             ...(options.systemInstruction
@@ -344,6 +481,20 @@ export class GeminiLiveClient {
               this.setupResolve = null;
               this.setupReject = null;
             }
+            return;
+          }
+
+          // Handle Live API Function / Phone Control Tool Calls
+          if (msg.toolCall?.functionCalls && this.callbacks.onToolCall) {
+            const calls: LiveToolCall[] = msg.toolCall.functionCalls.map(
+              (fc: { id?: string; name: string; args?: Record<string, unknown> }) => ({
+                id: fc.id || fc.name,
+                name: fc.name,
+                args: fc.args || {},
+              })
+            );
+            const responses = await this.callbacks.onToolCall(calls);
+            this.sendToolResponse(responses);
             return;
           }
 
@@ -393,26 +544,22 @@ export class GeminiLiveClient {
         }
       };
 
-      ws.onerror = () => {
-        clearTimer();
-        const errMsg =
-          'WebSocket connection error with Gemini 3.8 Live. Check network and API key.';
-        this.setState('error', errMsg);
-        this.callbacks.onError?.(errMsg);
-        if (this.setupReject) {
-          this.setupReject(new Error(errMsg));
-          this.setupResolve = null;
-          this.setupReject = null;
+      ws.onerror = (ev) => {
+        const msg = (ev as { message?: string })?.message;
+        if (msg) {
+          this.lastWsErrorDetail = msg;
         }
+        // Let onclose emit the final reason with close code
       };
 
       ws.onclose = (event) => {
         clearTimer();
         const reason =
           event.reason ||
+          this.lastWsErrorDetail ||
           (event.code === 1000
             ? 'Session ended cleanly'
-            : `Connection closed (code ${event.code})`);
+            : `Gemini 3.8 Live disconnected (code ${event.code}). Tap Reconnect to continue.`);
 
         if (this.setupReject) {
           this.setState('error', reason);
@@ -420,7 +567,12 @@ export class GeminiLiveClient {
           this.setupReject(new Error(reason));
           this.setupResolve = null;
           this.setupReject = null;
-        } else if (this.state !== 'error') {
+        } else if (event.code !== 1000) {
+          this.setState('disconnected', reason);
+          if (this.lastWsErrorDetail) {
+            this.callbacks.onError?.(reason);
+          }
+        } else {
           this.setState('disconnected', reason);
         }
         this.ws = null;
@@ -429,9 +581,21 @@ export class GeminiLiveClient {
     });
   }
 
-  /**
-   * Streams 16 kHz, 16-bit little-endian mono PCM microphone audio chunks via `realtimeInput`.
-   */
+  public sendToolResponse(functionResponses: LiveFunctionResponse[]): void {
+    if (!this.isConnected() || !this.ws) return;
+    this.ws.send(
+      JSON.stringify({
+        toolResponse: {
+          functionResponses: functionResponses.map((r) => ({
+            id: r.id,
+            name: r.name,
+            response: r.response,
+          })),
+        },
+      })
+    );
+  }
+
   public sendAudioChunk(base64Pcm16k: string): void {
     if (!this.isConnected() || !this.ws) return;
     this.ws.send(
@@ -448,9 +612,6 @@ export class GeminiLiveClient {
     );
   }
 
-  /**
-   * Streams an image frame (JPEG/PNG base64) via `realtimeInput`.
-   */
   public sendImageFrame(
     base64Data: string,
     mimeType: 'image/jpeg' | 'image/png' = 'image/jpeg'
@@ -472,9 +633,6 @@ export class GeminiLiveClient {
     );
   }
 
-  /**
-   * Sends a discrete conversational turn (text + optional inline image) via `clientContent`.
-   */
   public sendTextTurn(
     text: string,
     image?: { base64: string; mimeType: string }
@@ -522,7 +680,7 @@ export class GeminiLiveClient {
           this.ws.close(1000, 'Client disconnect');
         }
       } catch {
-        // ignore close cleanup errors
+        // ignore
       }
       this.ws = null;
     }

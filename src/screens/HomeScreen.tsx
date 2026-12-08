@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Modal,
   Pressable,
   ScrollView,
@@ -9,14 +10,17 @@ import {
   View,
 } from 'react-native';
 import {
+  AlertTriangle,
   BookOpen,
   Calendar,
   CloudSun,
   Heart,
   KeyRound,
+  MessageSquare,
   Mic,
   Music,
   NotebookPen,
+  Phone,
   Send,
   Smile,
   Sparkles,
@@ -25,6 +29,11 @@ import {
 } from 'lucide-react-native';
 import { useApp } from '../context/AppContext';
 import { GlassCard, PinkButton } from '../components/GlassCard';
+import {
+  executePhoneCall,
+  executePlayMusic,
+  executeSendSms,
+} from '../services/phoneControlService';
 import { HasiColors, HasiRadii, HasiTypography } from '../theme/theme';
 import { MoodType } from '../types/app';
 
@@ -50,15 +59,30 @@ export const HomeScreen: React.FC = () => {
     setActiveRoute,
     sendChatPrompt,
     documents,
+    weather,
+    weatherLoading,
+    refreshWeather,
+    triggerSosNow,
+    requestAndTogglePermission,
   } = useApp();
 
   const [quickInput, setQuickInput] = useState('');
   const [activeSheet, setActiveSheet] = useState<
-    null | 'gaane' | 'padhai' | 'journal'
+    null | 'gaane' | 'padhai' | 'journal' | 'phone'
   >(null);
   const [journalTitle, setJournalTitle] = useState('');
   const [journalBody, setJournalBody] = useState('');
   const [studyTopic, setStudyTopic] = useState('');
+  const [phoneTarget, setPhoneTarget] = useState('');
+  const [smsBody, setSmsBody] = useState('');
+  const [phoneFeedback, setPhoneFeedback] = useState('');
+
+  const fontScale =
+    settings.advanced.appearance.fontSize === 'Compact'
+      ? 0.92
+      : settings.advanced.appearance.fontSize === 'Large'
+      ? 1.12
+      : 1;
 
   const greetingText = useMemo(() => {
     const hr = new Date().getHours();
@@ -76,8 +100,7 @@ export const HomeScreen: React.FC = () => {
     };
   }, []);
 
-  const currentMoodMeta =
-    MOODS.find((m) => m.mood === mood) || MOODS[0];
+  const currentMoodMeta = MOODS.find((m) => m.mood === mood) || MOODS[0];
 
   const cycleMood = () => {
     const idx = MOODS.findIndex((m) => m.mood === mood);
@@ -115,6 +138,13 @@ export const HomeScreen: React.FC = () => {
     await sendChatPrompt(q, { includeSelectedDocs: documents.length > 0 });
   };
 
+  const handleWeatherTap = async () => {
+    if (!settings.permissions.location) {
+      await requestAndTogglePermission('location', true);
+    }
+    await refreshWeather();
+  };
+
   return (
     <View style={styles.root}>
       <ScrollView
@@ -125,10 +155,12 @@ export const HomeScreen: React.FC = () => {
         <GlassCard strong style={styles.heroCard}>
           <View style={styles.heroTopRow}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.greeting}>{greetingText}</Text>
-              <Text style={styles.subGreeting}>
+              <Text style={[styles.greeting, { fontSize: 21 * fontScale }]}>
+                {greetingText}
+              </Text>
+              <Text style={[styles.subGreeting, { fontSize: 13 * fontScale }]}>
                 {isAiReady
-                  ? 'Gemini 3.8 Live is ready to listen, chat & read your docs.'
+                  ? 'Gemini 3.8 Live is ready to listen, chat, read docs & control phone actions.'
                   : 'Add your Gemini API key in Settings to activate Gemini 3.8 Live.'}
               </Text>
             </View>
@@ -252,12 +284,22 @@ export const HomeScreen: React.FC = () => {
         {/* Weather / Date / Mood Cards */}
         <Text style={styles.sectionTitle}>Today at a Glance</Text>
         <View style={styles.rowThree}>
-          <GlassCard style={styles.infoCard}>
-            <CloudSun size={20} color="#F59E0B" />
-            <Text style={styles.infoLabel}>Weather</Text>
-            <Text style={styles.infoValue}>26°C</Text>
-            <Text style={styles.infoHint}>Soft Breeze</Text>
-          </GlassCard>
+          <Pressable onPress={handleWeatherTap} style={styles.spaceCardWrap}>
+            <GlassCard style={styles.infoCard}>
+              {weatherLoading ? (
+                <ActivityIndicator size="small" color="#F59E0B" />
+              ) : (
+                <CloudSun size={20} color="#F59E0B" />
+              )}
+              <Text style={styles.infoLabel}>Weather</Text>
+              <Text style={styles.infoValue}>
+                {weather ? `${weather.tempC}°C` : 'Tap GPS'}
+              </Text>
+              <Text style={styles.infoHint} numberOfLines={1}>
+                {weather ? `${weather.condition} • ${weather.city}` : 'Live Forecast'}
+              </Text>
+            </GlassCard>
+          </Pressable>
 
           <GlassCard style={styles.infoCard}>
             <Calendar size={20} color={HasiColors.hotPink} />
@@ -276,6 +318,51 @@ export const HomeScreen: React.FC = () => {
               <Text style={styles.infoHint}>Tap to change</Text>
             </GlassCard>
           </Pressable>
+        </View>
+
+        {/* Phone Control & Safety Actions */}
+        <Text style={styles.sectionTitle}>Phone Control & Quick Actions</Text>
+        <View style={styles.actionsGrid}>
+          <Pressable
+            onPress={() => {
+              setPhoneFeedback('');
+              setActiveSheet('phone');
+            }}
+            style={styles.actionPill}
+          >
+            <Phone size={15} color={HasiColors.hotPink} />
+            <Text style={styles.actionPillText}>Call / SMS</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() =>
+              executePlayMusic(
+                settings.personal.musicApp,
+                settings.personal.favoriteSong,
+                settings.permissions
+              )
+            }
+            style={styles.actionPill}
+          >
+            <Music size={15} color={HasiColors.deepPurple} />
+            <Text style={styles.actionPillText}>Play Music</Text>
+          </Pressable>
+
+          {settings.advanced.safety.emergencySos && (
+            <Pressable
+              onPress={async () => {
+                const msg = await triggerSosNow();
+                setPhoneFeedback(msg);
+                setActiveSheet('phone');
+              }}
+              style={[styles.actionPill, { borderColor: HasiColors.error }]}
+            >
+              <AlertTriangle size={15} color={HasiColors.error} />
+              <Text style={[styles.actionPillText, { color: HasiColors.error }]}>
+                SOS
+              </Text>
+            </Pressable>
+          )}
         </View>
 
         {/* Quick Shortcuts */}
@@ -303,10 +390,14 @@ export const HomeScreen: React.FC = () => {
           <TextInput
             value={quickInput}
             onChangeText={setQuickInput}
-            placeholder="Ask Hasi anything..."
+            placeholder="Ask Hasi or say 'Call Mom', 'Play music'..."
             placeholderTextColor={HasiColors.textMuted}
             style={styles.textInput}
-            onSubmitEditing={handleQuickSend}
+            onSubmitEditing={
+              settings.advanced.typing.autoSendOnEnter
+                ? handleQuickSend
+                : undefined
+            }
           />
           <Pressable
             onPress={() => setActiveRoute('Orb')}
@@ -325,7 +416,7 @@ export const HomeScreen: React.FC = () => {
         </GlassCard>
       </View>
 
-      {/* Interactive Modal Sheets for Gaane / Padhai / Journal */}
+      {/* Interactive Modal Sheets for Gaane / Padhai / Journal / Phone Control */}
       <Modal
         visible={activeSheet !== null}
         transparent
@@ -337,9 +428,11 @@ export const HomeScreen: React.FC = () => {
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>
                 {activeSheet === 'gaane'
-                  ? '🎵 Gaane • Music Corner'
+                  ? '🎵 Gaane • Music Launcher'
                   : activeSheet === 'padhai'
                   ? '📚 Padhai • Study Buddy'
+                  : activeSheet === 'phone'
+                  ? '📱 Phone Control (Calls & SMS)'
                   : '📔 Personal Journal'}
               </Text>
               <Pressable
@@ -353,27 +446,38 @@ export const HomeScreen: React.FC = () => {
             {activeSheet === 'gaane' && (
               <View style={{ gap: 10 }}>
                 <Text style={styles.modalSub}>
-                  App: {settings.personal.musicApp || 'Spotify'} • Favorite Song:{' '}
+                  App: {settings.personal.musicApp || 'Spotify'} • Favorite:{' '}
                   {settings.personal.favoriteSong || 'Not set'}
                 </Text>
+                <PinkButton
+                  label={`Open "${settings.personal.favoriteSong || 'Music'}" in ${settings.personal.musicApp || 'Spotify'}`}
+                  onPress={async () => {
+                    const res = await executePlayMusic(
+                      settings.personal.musicApp,
+                      settings.personal.favoriteSong,
+                      settings.permissions
+                    );
+                    if (!res.ok) setPhoneFeedback(res.message);
+                  }}
+                />
                 {[
-                  '🌸 Pastel Lo-Fi Study Beats',
-                  '💖 Soft Bollywood Acoustic',
-                  '🌙 Midnight Dreamy Synth',
+                  'Lo-Fi Pastel Study Beats',
+                  'Bollywood Romantic Acoustic',
+                  'Midnight Dreamy Chill',
                 ].map((track) => (
                   <Pressable
                     key={track}
-                    onPress={() => {
-                      setActiveSheet(null);
-                      setActiveRoute('Chat');
-                      sendChatPrompt(
-                        `Recommend 5 songs matching "${track}" and my favorite song "${settings.personal.favoriteSong}".`
-                      );
-                    }}
+                    onPress={() =>
+                      executePlayMusic(
+                        settings.personal.musicApp,
+                        track,
+                        settings.permissions
+                      )
+                    }
                     style={styles.listRow}
                   >
                     <Music size={16} color={HasiColors.hotPink} />
-                    <Text style={styles.listRowText}>{track}</Text>
+                    <Text style={styles.listRowText}>Play {track}</Text>
                   </Pressable>
                 ))}
               </View>
@@ -403,6 +507,59 @@ export const HomeScreen: React.FC = () => {
               </View>
             )}
 
+            {activeSheet === 'phone' && (
+              <View style={{ gap: 10 }}>
+                <Text style={styles.modalSub}>
+                  Enter a phone number or contact name. Uses Phone, Contacts & SMS permissions.
+                </Text>
+                <TextInput
+                  value={phoneTarget}
+                  onChangeText={setPhoneTarget}
+                  placeholder="Contact name or phone number..."
+                  placeholderTextColor={HasiColors.textMuted}
+                  style={styles.modalInput}
+                />
+                <TextInput
+                  value={smsBody}
+                  onChangeText={setSmsBody}
+                  placeholder="SMS message (optional for Call)..."
+                  placeholderTextColor={HasiColors.textMuted}
+                  style={styles.modalInput}
+                />
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <PinkButton
+                    label="Call"
+                    onPress={async () => {
+                      const res = await executePhoneCall(
+                        phoneTarget,
+                        settings.permissions
+                      );
+                      setPhoneFeedback(res.message);
+                    }}
+                    icon={<Phone size={15} color="#FFFFFF" />}
+                    style={{ flex: 1 }}
+                  />
+                  <PinkButton
+                    label="Send SMS"
+                    variant="soft"
+                    onPress={async () => {
+                      const res = await executeSendSms(
+                        phoneTarget,
+                        smsBody,
+                        settings.permissions
+                      );
+                      setPhoneFeedback(res.message);
+                    }}
+                    icon={<MessageSquare size={15} color={HasiColors.deepPurple} />}
+                    style={{ flex: 1 }}
+                  />
+                </View>
+                {!!phoneFeedback && (
+                  <Text style={styles.modalSub}>{phoneFeedback}</Text>
+                )}
+              </View>
+            )}
+
             {activeSheet === 'journal' && (
               <View style={{ gap: 10, maxHeight: 360 }}>
                 <TextInput
@@ -418,9 +575,15 @@ export const HomeScreen: React.FC = () => {
                   placeholder="Write your thoughts..."
                   placeholderTextColor={HasiColors.textMuted}
                   multiline
-                  style={[styles.modalInput, { minHeight: 72, textAlignVertical: 'top' }]}
+                  style={[
+                    styles.modalInput,
+                    { minHeight: 72, textAlignVertical: 'top' },
+                  ]}
                 />
-                <PinkButton label="Save Journal Entry" onPress={handleSaveJournal} />
+                <PinkButton
+                  label="Save Journal Entry"
+                  onPress={handleSaveJournal}
+                />
                 <ScrollView style={{ maxHeight: 150 }}>
                   {journal.map((entry) => (
                     <View key={entry.id} style={styles.journalRow}>
@@ -581,6 +744,28 @@ const styles = StyleSheet.create({
   infoHint: {
     fontSize: 10.5,
     color: HasiColors.textSecondary,
+    textAlign: 'center',
+  },
+  actionsGrid: {
+    flexDirection: 'row',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  actionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(255,255,255,0.82)',
+    borderWidth: 1,
+    borderColor: HasiColors.glassBorder,
+    borderRadius: HasiRadii.pill,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  actionPillText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: HasiColors.deepPurple,
   },
   quickActionBanner: {
     flexDirection: 'row',

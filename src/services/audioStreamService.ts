@@ -6,27 +6,56 @@ export interface AudioCaptureCallbacks {
   onError?: (message: string) => void;
 }
 
+type NativeAudioApiModule = typeof import('react-native-audio-api');
+
 /**
- * Handles real-time 16 kHz 16-bit LE mono PCM microphone capture
- * and 24 kHz 16-bit LE mono PCM audio output playback for Gemini 3.8 Live.
+ * Cross-platform real-time 16 kHz mono 16-bit PCM microphone capture
+ * and 24 kHz mono 16-bit PCM voice playback for Gemini 3.8 Live.
+ * - On Android / iOS: powered by `react-native-audio-api` (AudioRecorder + AudioBufferQueueSourceNode).
+ * - On Web: powered by browser Web Audio API.
  */
 class AudioStreamService {
-  private captureContext: AudioContext | null = null;
-  private playbackContext: AudioContext | null = null;
-  private mediaStream: MediaStream | null = null;
-  private processorNode: ScriptProcessorNode | null = null;
-  private sourceNode: MediaStreamAudioSourceNode | null = null;
-  private nextPlayTime = 0;
-  private activeSources: Set<AudioBufferSourceNode> = new Set();
+  // Web Audio state
+  private webCaptureCtx: AudioContext | null = null;
+  private webPlaybackCtx: AudioContext | null = null;
+  private webMediaStream: MediaStream | null = null;
+  private webProcessor: ScriptProcessorNode | null = null;
+  private webSource: MediaStreamAudioSourceNode | null = null;
+  private webNextPlayTime = 0;
+  private webActiveSources: Set<AudioBufferSourceNode> = new Set();
+
+  // Native Audio API state
+  private nativeMod: NativeAudioApiModule | null = null;
+  private nativeRecorder: InstanceType<NativeAudioApiModule['AudioRecorder']> | null = null;
+  private nativePlaybackCtx: InstanceType<NativeAudioApiModule['AudioContext']> | null = null;
+  private nativeQueueNode: InstanceType<NativeAudioApiModule['AudioBufferQueueSourceNode']> | null = null;
+  private nativeQueueStarted = false;
+
   private capturing = false;
 
-  public isWebAudioSupported(): boolean {
-    return (
-      Platform.OS === 'web' &&
-      typeof window !== 'undefined' &&
-      typeof navigator !== 'undefined' &&
-      !!navigator.mediaDevices?.getUserMedia
-    );
+  private getNativeApi(): NativeAudioApiModule | null {
+    if (Platform.OS === 'web') return null;
+    if (!this.nativeMod) {
+      // Dynamic require keeps Web bundles completely clean
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      this.nativeMod = require('react-native-audio-api') as NativeAudioApiModule;
+    }
+    return this.nativeMod;
+  }
+
+  public isSupported(): boolean {
+    if (Platform.OS === 'web') {
+      return (
+        typeof window !== 'undefined' &&
+        typeof navigator !== 'undefined' &&
+        !!navigator.mediaDevices?.getUserMedia
+      );
+    }
+    try {
+      return !!this.getNativeApi()?.AudioRecorder;
+    } catch {
+      return false;
+    }
   }
 
   public isCapturing(): boolean {
@@ -36,9 +65,110 @@ class AudioStreamService {
   public async startCapture(callbacks: AudioCaptureCallbacks): Promise<void> {
     if (this.capturing) return;
 
-    if (!this.isWebAudioSupported()) {
+    if (Platform.OS === 'web') {
+      await this.startWebCapture(callbacks);
+      return;
+    }
+
+    await this.startNativeCapture(callbacks);
+  }
+
+  private async startNativeCapture(
+    callbacks: AudioCaptureCallbacks
+  ): Promise<void> {
+    const api = this.getNativeApi();
+    if (!api) {
+      const msg = 'Native audio engine is not available on this build.';
+      callbacks.onError?.(msg);
+      throw new Error(msg);
+    }
+
+    try {
+      api.AudioManager.setSystemOptions({
+        ios: { category: 'playAndRecord', mode: 'voiceChat' },
+        android: { mode: 'inCommunication', communicationDevice: 'speaker' },
+      });
+
+      const permStatus = await api.AudioManager.requestRecordingPermissions();
+      if (permStatus !== 'Granted') {
+        const msg =
+          'Microphone permission was denied by Android. Enable Mic permission in Settings → App Permissions.';
+        callbacks.onError?.(msg);
+        throw new Error(msg);
+      }
+
+      await api.AudioManager.setAudioSessionActivity(true);
+
+      const recorder = new api.AudioRecorder({
+        androidInputPreset: 'voiceCommunication',
+        iosVoiceProcessing: true,
+      });
+      this.nativeRecorder = recorder;
+
+      recorder.onError((err) => {
+        this.stopCapture();
+        callbacks.onError?.(err.message || 'Native audio recorder error.');
+      });
+
+      const readyRes = recorder.onAudioReady(
+        {
+          sampleRate: 16000,
+          bufferLength: 1600,
+          channelCount: 1,
+        },
+        (event) => {
+          if (!this.capturing) return;
+          const samples = event.buffer.getChannelData(0);
+          if (!samples || samples.length === 0) return;
+
+          let sumSq = 0;
+          for (let i = 0; i < samples.length; i++) {
+            sumSq += samples[i] * samples[i];
+          }
+          const rms = Math.sqrt(sumSq / samples.length);
+          callbacks.onVolumeLevel?.(Math.min(1, rms * 5.5));
+
+          const actualRate = event.buffer.sampleRate || 16000;
+          const resampled =
+            actualRate !== 16000
+              ? downsampleFloat32(samples, actualRate, 16000)
+              : samples;
+          const pcmInt16 = float32ToInt16(resampled);
+          const base64 = uint8ToBase64(new Uint8Array(pcmInt16.buffer));
+          callbacks.onPcmChunk(base64);
+        }
+      );
+
+      if (readyRes.status === 'error') {
+        throw new Error(readyRes.message);
+      }
+
+      const startRes = await recorder.start();
+      if (startRes.status === 'error') {
+        throw new Error(startRes.message);
+      }
+
+      this.capturing = true;
+    } catch (err) {
+      this.stopCapture();
       const msg =
-        'Live PCM microphone streaming requires Web Audio API (browser) or a custom native audio bridge on mobile.';
+        err instanceof Error
+          ? err.message
+          : 'Failed to start native microphone streaming.';
+      callbacks.onError?.(msg);
+      throw new Error(msg);
+    }
+  }
+
+  private async startWebCapture(
+    callbacks: AudioCaptureCallbacks
+  ): Promise<void> {
+    if (
+      typeof window === 'undefined' ||
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
+      const msg = 'Browser microphone API is unavailable.';
       callbacks.onError?.(msg);
       throw new Error(msg);
     }
@@ -52,7 +182,7 @@ class AudioStreamService {
           autoGainControl: true,
         },
       });
-      this.mediaStream = stream;
+      this.webMediaStream = stream;
 
       const AudioCtx =
         window.AudioContext ||
@@ -60,26 +190,22 @@ class AudioStreamService {
           .webkitAudioContext;
 
       const ctx = new AudioCtx();
-      this.captureContext = ctx;
+      this.webCaptureCtx = ctx;
       if (ctx.state === 'suspended') {
         await ctx.resume();
       }
 
       const source = ctx.createMediaStreamSource(stream);
-      this.sourceNode = source;
+      this.webSource = source;
 
-      const bufferSize = 4096;
-      const processor = ctx.createScriptProcessor(bufferSize, 1, 1);
-      this.processorNode = processor;
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      this.webProcessor = processor;
 
-      const inputSampleRate = ctx.sampleRate;
-      const targetSampleRate = 16000;
-
+      const inputRate = ctx.sampleRate;
       processor.onaudioprocess = (event) => {
         if (!this.capturing) return;
         const inputData = event.inputBuffer.getChannelData(0);
 
-        // Compute RMS volume for orb pulse animation
         let sumSq = 0;
         for (let i = 0; i < inputData.length; i++) {
           sumSq += inputData[i] * inputData[i];
@@ -87,17 +213,12 @@ class AudioStreamService {
         const rms = Math.sqrt(sumSq / inputData.length);
         callbacks.onVolumeLevel?.(Math.min(1, rms * 5));
 
-        const downsampled = downsampleFloat32(
-          inputData,
-          inputSampleRate,
-          targetSampleRate
-        );
+        const downsampled = downsampleFloat32(inputData, inputRate, 16000);
         const pcmInt16 = float32ToInt16(downsampled);
         const base64 = uint8ToBase64(new Uint8Array(pcmInt16.buffer));
         callbacks.onPcmChunk(base64);
       };
 
-      // Connect through a zero-gain node so ScriptProcessor fires without mic echo
       const silentGain = ctx.createGain();
       silentGain.gain.value = 0;
       source.connect(processor);
@@ -118,55 +239,125 @@ class AudioStreamService {
 
   public stopCapture(): void {
     this.capturing = false;
-    if (this.processorNode) {
+
+    if (this.nativeRecorder) {
       try {
-        this.processorNode.disconnect();
+        this.nativeRecorder.clearOnAudioReady();
+        this.nativeRecorder.clearOnError();
+        if (this.nativeRecorder.isRecording()) {
+          this.nativeRecorder.stop().catch(() => {});
+        }
+      } catch {
+        // ignore native cleanup issues
+      }
+      this.nativeRecorder = null;
+    }
+
+    if (this.webProcessor) {
+      try {
+        this.webProcessor.disconnect();
       } catch {
         // ignore
       }
-      this.processorNode.onaudioprocess = null;
-      this.processorNode = null;
+      this.webProcessor.onaudioprocess = null;
+      this.webProcessor = null;
     }
-    if (this.sourceNode) {
+    if (this.webSource) {
       try {
-        this.sourceNode.disconnect();
+        this.webSource.disconnect();
       } catch {
         // ignore
       }
-      this.sourceNode = null;
+      this.webSource = null;
     }
-    if (this.mediaStream) {
-      for (const track of this.mediaStream.getTracks()) {
+    if (this.webMediaStream) {
+      for (const track of this.webMediaStream.getTracks()) {
         track.stop();
       }
-      this.mediaStream = null;
+      this.webMediaStream = null;
     }
-    if (this.captureContext) {
-      this.captureContext.close().catch(() => {});
-      this.captureContext = null;
+    if (this.webCaptureCtx) {
+      this.webCaptureCtx.close().catch(() => {});
+      this.webCaptureCtx = null;
     }
   }
 
   /**
-   * Decodes and schedules 24 kHz 16-bit LE mono PCM audio output chunks from Gemini 3.8 Live.
+   * Decodes and plays 24 kHz 16-bit LE mono PCM audio output chunks from Gemini 3.8 Live.
    */
   public enqueuePcm24k(
     base64Pcm: string,
     onOutputVolume?: (level01: number) => void
   ): void {
-    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    if (Platform.OS === 'web') {
+      this.enqueueWebPcm24k(base64Pcm, onOutputVolume);
+      return;
+    }
+    this.enqueueNativePcm24k(base64Pcm, onOutputVolume).catch(() => {});
+  }
 
+  private async enqueueNativePcm24k(
+    base64Pcm: string,
+    onOutputVolume?: (level01: number) => void
+  ): Promise<void> {
+    const api = this.getNativeApi();
+    if (!api) return;
+
+    if (!this.nativePlaybackCtx || this.nativePlaybackCtx.state === 'closed') {
+      this.nativePlaybackCtx = new api.AudioContext({
+        sampleRate: 24000,
+        androidOutputProfile: 'voiceCommunication',
+      });
+      this.nativeQueueNode = null;
+      this.nativeQueueStarted = false;
+    }
+
+    const ctx = this.nativePlaybackCtx;
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+
+    if (!this.nativeQueueNode) {
+      const queue = ctx.createBufferQueueSource();
+      queue.connect(ctx.destination);
+      this.nativeQueueNode = queue;
+      this.nativeQueueStarted = false;
+    }
+
+    const audioBuffer = await api.decodePCMInBase64(base64Pcm, 24000, 1, true);
+    if (onOutputVolume && audioBuffer.length > 0) {
+      const ch = audioBuffer.getChannelData(0);
+      let sumSq = 0;
+      for (let i = 0; i < ch.length; i++) {
+        sumSq += ch[i] * ch[i];
+      }
+      const rms = Math.sqrt(sumSq / ch.length);
+      onOutputVolume(Math.min(1, rms * 4.5));
+    }
+
+    this.nativeQueueNode.enqueueBuffer(audioBuffer);
+    if (!this.nativeQueueStarted) {
+      this.nativeQueueNode.start(0);
+      this.nativeQueueStarted = true;
+    }
+  }
+
+  private enqueueWebPcm24k(
+    base64Pcm: string,
+    onOutputVolume?: (level01: number) => void
+  ): void {
+    if (typeof window === 'undefined') return;
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext })
         .webkitAudioContext;
 
-    if (!this.playbackContext || this.playbackContext.state === 'closed') {
-      this.playbackContext = new AudioCtx({ sampleRate: 24000 });
-      this.nextPlayTime = 0;
+    if (!this.webPlaybackCtx || this.webPlaybackCtx.state === 'closed') {
+      this.webPlaybackCtx = new AudioCtx({ sampleRate: 24000 });
+      this.webNextPlayTime = 0;
     }
 
-    const ctx = this.playbackContext;
+    const ctx = this.webPlaybackCtx;
     if (ctx.state === 'suspended') {
       ctx.resume().catch(() => {});
     }
@@ -198,41 +389,63 @@ class AudioStreamService {
     source.connect(ctx.destination);
 
     const now = ctx.currentTime;
-    const startAt = Math.max(now + 0.02, this.nextPlayTime);
-    this.nextPlayTime = startAt + audioBuffer.duration;
+    const startAt = Math.max(now + 0.02, this.webNextPlayTime);
+    this.webNextPlayTime = startAt + audioBuffer.duration;
 
-    this.activeSources.add(source);
+    this.webActiveSources.add(source);
     source.onended = () => {
-      this.activeSources.delete(source);
+      this.webActiveSources.delete(source);
     };
     source.start(startAt);
   }
 
   /**
-   * Immediately flushes queued output audio when the user interrupts Hasi (barge-in).
+   * Immediately flushes queued output audio on barge-in (`serverContent.interrupted`).
    */
   public interruptPlayback(): void {
-    for (const source of this.activeSources) {
+    if (this.nativeQueueNode) {
+      try {
+        this.nativeQueueNode.clearBuffers();
+      } catch {
+        // ignore
+      }
+    }
+
+    for (const source of this.webActiveSources) {
       try {
         source.stop();
       } catch {
         // ignore
       }
     }
-    this.activeSources.clear();
-    if (this.playbackContext) {
-      this.nextPlayTime = this.playbackContext.currentTime;
+    this.webActiveSources.clear();
+    if (this.webPlaybackCtx) {
+      this.webNextPlayTime = this.webPlaybackCtx.currentTime;
     } else {
-      this.nextPlayTime = 0;
+      this.webNextPlayTime = 0;
     }
   }
 
   public dispose(): void {
     this.stopCapture();
     this.interruptPlayback();
-    if (this.playbackContext) {
-      this.playbackContext.close().catch(() => {});
-      this.playbackContext = null;
+    if (this.nativeQueueNode) {
+      try {
+        this.nativeQueueNode.stop();
+        this.nativeQueueNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.nativeQueueNode = null;
+      this.nativeQueueStarted = false;
+    }
+    if (this.nativePlaybackCtx) {
+      this.nativePlaybackCtx.close().catch(() => {});
+      this.nativePlaybackCtx = null;
+    }
+    if (this.webPlaybackCtx) {
+      this.webPlaybackCtx.close().catch(() => {});
+      this.webPlaybackCtx = null;
     }
   }
 }

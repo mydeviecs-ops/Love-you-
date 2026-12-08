@@ -5,18 +5,16 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
-    "newArchEnabled": true,
     "backgroundColor": "#FFD6F0",
-    "splash": {
-      "backgroundColor": "#FFD6F0"
-    },
     "ios": {
       "supportsTablet": true,
       "infoPlist": {
         "NSMicrophoneUsageDescription": "Hasi needs microphone access for real-time Gemini 3.8 Live voice conversations.",
         "NSCameraUsageDescription": "Hasi uses your camera for scanning documents and visual Q&A.",
         "NSPhotoLibraryUsageDescription": "Hasi accesses photos when you choose images to discuss or save.",
-        "NSFaceIDUsageDescription": "Hasi uses biometric authentication for App Lock & Privacy."
+        "NSFaceIDUsageDescription": "Hasi uses biometric authentication for App Lock & Privacy.",
+        "NSContactsUsageDescription": "Hasi accesses contacts when you ask to call or message someone.",
+        "NSLocationWhenInUseUsageDescription": "Hasi uses your location for live weather and Emergency SOS."
       }
     },
     "android": {
@@ -26,12 +24,56 @@
       },
       "permissions": [
         "RECORD_AUDIO",
+        "MODIFY_AUDIO_SETTINGS",
         "CAMERA",
+        "READ_CONTACTS",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "READ_CALL_LOG",
+        "CALL_PHONE",
+        "READ_SMS",
+        "SEND_SMS",
+        "POST_NOTIFICATIONS",
+        "BLUETOOTH_CONNECT",
+        "BLUETOOTH_SCAN",
+        "READ_MEDIA_IMAGES",
+        "READ_MEDIA_VIDEO",
         "READ_EXTERNAL_STORAGE",
         "USE_BIOMETRIC",
-        "USE_FINGERPRINT"
+        "USE_FINGERPRINT",
+        "VIBRATE"
       ]
     },
+    "plugins": [
+      [
+        "react-native-audio-api",
+        {
+          "enableFFmpeg": false,
+          "iosBackgroundMode": true,
+          "iosMicrophonePermission": "Hasi needs microphone access for real-time Gemini 3.8 Live voice conversations.",
+          "androidPermissions": [
+            "android.permission.RECORD_AUDIO",
+            "android.permission.FOREGROUND_SERVICE",
+            "android.permission.FOREGROUND_SERVICE_MICROPHONE"
+          ],
+          "androidForegroundService": true,
+          "androidFSTypes": ["microphone"]
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Hasi uses your location for live weather and Emergency SOS alerts."
+        }
+      ],
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "Hasi accesses contacts when you ask to call or message a contact."
+        }
+      ],
+      "expo-notifications"
+    ],
     "web": {
       "bundler": "metro",
       "output": "single",

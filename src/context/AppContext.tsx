@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { AppState, Linking } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   ActiveRoute,
@@ -26,10 +27,28 @@ import {
 import {
   GeminiLiveClient,
   LiveConnectionState,
+  LiveFunctionResponse,
+  LiveToolCall,
   validateGeminiApiKey,
 } from '../services/geminiLiveService';
 import { audioStreamService } from '../services/audioStreamService';
 import { buildDocumentContextForQuery } from '../services/documentParser';
+import {
+  checkAllOsPermissions,
+  OsPermissionsMap,
+  requestOsPermission,
+} from '../services/permissionsService';
+import {
+  executeEmergencySos,
+  executeGetLocation,
+  executePhoneCall,
+  executePlayMusic,
+  executeScheduleNotification,
+  executeSearchContacts,
+  executeSendSms,
+  fetchLiveWeather,
+  LiveWeatherInfo,
+} from '../services/phoneControlService';
 
 const STORAGE_KEY = 'hasi_ai_app_state_v1';
 
@@ -45,6 +64,20 @@ const DEFAULT_PERMISSIONS: AppPermissionsState = {
   phone: false,
   photosVideos: true,
   sms: false,
+};
+
+const DEFAULT_OS_PERMS: OsPermissionsMap = {
+  callLogs: 'denied',
+  camera: 'denied',
+  contacts: 'denied',
+  location: 'denied',
+  mic: 'denied',
+  audio: 'granted',
+  nearbyDevices: 'denied',
+  notifications: 'denied',
+  phone: 'denied',
+  photosVideos: 'denied',
+  sms: 'denied',
 };
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -141,9 +174,9 @@ const DEFAULT_RULES: HasiRule[] = [
   },
   {
     id: 'rule-3',
-    title: 'Concise Voice Replies',
+    title: 'Permission-Aware Phone Control',
     instruction:
-      'Keep spoken live voice replies natural, expressive, and conversational without long lists unless asked.',
+      'Use your phone control tools (calls, SMS, contacts, location/weather, music, reminders, SOS) when the user asks, and clearly explain if a permission is disabled in Settings.',
     enabled: true,
   },
 ];
@@ -183,8 +216,9 @@ const SAMPLE_DOC: UploadedDocument = {
     'Welcome to Hasi AI Personal Assistant!\n' +
     '1. Core AI Model: Hasi connects directly to Gemini 3.8 Live (models/gemini-3.8-live) via the official WebSocket Live API.\n' +
     '2. API Key Activation: Enter and verify your Google AI Studio Gemini API Key in Settings -> Personal.\n' +
-    '3. Document Q&A: Upload PDF, TXT, DOC, or DOCX files here. Select any document to ask Hasi accurate questions grounded in its exact text.',
-  wordCount: 61,
+    '3. Phone Control & Permissions: Enable permissions in Settings -> App Permissions so Hasi can call, SMS, check contacts, fetch GPS weather, schedule reminders, and launch music.\n' +
+    '4. Document Q&A: Upload PDF, TXT, DOC, or DOCX files here. Select any document to ask Hasi accurate questions grounded in its exact text.',
+  wordCount: 82,
   selectedForQA: true,
 };
 
@@ -211,6 +245,12 @@ interface AppContextValue {
   setDrawerOpen: (open: boolean) => void;
 
   settings: AppSettings;
+  osPermissions: OsPermissionsMap;
+  syncOsPermissions: () => Promise<void>;
+  requestAndTogglePermission: (
+    key: PermissionKey,
+    targetVal?: boolean
+  ) => Promise<string>;
   updatePersonalSettings: (patch: Partial<AppSettings['personal']>) => void;
   updateAdvancedSettings: (
     updater: (prev: AppSettings['advanced']) => AppSettings['advanced']
@@ -247,6 +287,16 @@ interface AppContextValue {
       source?: ChatMessage['source'];
     }
   ) => Promise<void>;
+
+  // Live Weather & Safety
+  weather: LiveWeatherInfo | null;
+  weatherLoading: boolean;
+  weatherError: string;
+  refreshWeather: () => Promise<void>;
+  guardianAlertActive: boolean;
+  dismissGuardianAlert: () => void;
+  triggerSosNow: () => Promise<string>;
+  recordUserActivity: () => void;
 
   // Domain Data
   mood: MoodType;
@@ -288,6 +338,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [osPermissions, setOsPermissions] =
+    useState<OsPermissionsMap>(DEFAULT_OS_PERMS);
   const [apiKeyStatus, setApiKeyStatus] =
     useState<ApiKeyStatus>('unconfigured');
   const [apiKeyStatusMessage, setApiKeyStatusMessage] = useState(
@@ -302,6 +354,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [rules, setRules] = useState<HasiRule[]>(DEFAULT_RULES);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isLocked, setIsLocked] = useState(false);
+
+  const [weather, setWeather] = useState<LiveWeatherInfo | null>(null);
+  const [weatherLoading, setWeatherLoading] = useState(false);
+  const [weatherError, setWeatherError] = useState('');
+  const [guardianAlertActive, setGuardianAlertActive] = useState(false);
 
   // Live Gemini 3.8 Session state
   const liveClientRef = useRef<GeminiLiveClient | null>(null);
@@ -320,8 +377,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const activeTurnMessageIdRef = useRef<string | null>(null);
   const activeInputMessageIdRef = useRef<string | null>(null);
   const outputTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Load persisted data
+  // Keep latest settings/permissions accessible inside async Live callbacks
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
+  const syncOsPermissions = useCallback(async () => {
+    try {
+      const { osStatusMap, grantedMap } = await checkAllOsPermissions();
+      setOsPermissions(osStatusMap);
+      setSettings((prev) => ({
+        ...prev,
+        permissions: {
+          ...prev.permissions,
+          ...grantedMap,
+        },
+      }));
+    } catch {
+      // ignore check error
+    }
+  }, []);
+
+  // Load persisted data and sync real OS permissions
   useEffect(() => {
     (async () => {
       try {
@@ -383,14 +461,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         // Use defaults if storage read fails
       } finally {
         setHydrated(true);
+        syncOsPermissions();
       }
     })();
 
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        syncOsPermissions();
+      }
+    });
+
     return () => {
+      sub.remove();
+      if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
       audioStreamService.dispose();
       liveClientRef.current?.disconnect();
     };
-  }, []);
+  }, [syncOsPermissions]);
 
   // Persist changes
   useEffect(() => {
@@ -420,6 +507,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     mood,
   ]);
 
+  const recordUserActivity = useCallback(() => {
+    if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+    if (!settingsRef.current.advanced.safety.screenLock) return;
+    const timeoutMs =
+      Math.max(15, settingsRef.current.advanced.safety.screenLockTimeoutSec) *
+      1000;
+    idleTimerRef.current = setTimeout(() => {
+      if (settingsRef.current.advanced.safety.screenLock) {
+        setIsLocked(true);
+      }
+    }, timeoutMs);
+  }, []);
+
+  useEffect(() => {
+    recordUserActivity();
+  }, [
+    settings.advanced.safety.screenLock,
+    settings.advanced.safety.screenLockTimeoutSec,
+    recordUserActivity,
+  ]);
+
+  const refreshWeather = useCallback(async () => {
+    if (!settingsRef.current.permissions.location) {
+      setWeatherError('Enable Location permission for live weather');
+      return;
+    }
+    setWeatherLoading(true);
+    setWeatherError('');
+    try {
+      const info = await fetchLiveWeather(settingsRef.current.permissions);
+      setWeather(info);
+    } catch (err) {
+      setWeatherError(
+        err instanceof Error ? err.message : 'Unable to load weather'
+      );
+    } finally {
+      setWeatherLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (hydrated && settings.permissions.location && !weather) {
+      refreshWeather().catch(() => {});
+    }
+  }, [hydrated, settings.permissions.location, weather, refreshWeather]);
+
   const isAiReady = useMemo(
     () =>
       settings.personal.geminiApiKey.trim().length > 0 &&
@@ -438,9 +571,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       .map((m) => `- [${m.category}] ${m.title}: ${m.content}`)
       .join('\n');
 
+    const grantedList = Object.entries(settings.permissions)
+      .filter(([, v]) => v)
+      .map(([k]) => k)
+      .join(', ');
+
     return [
       `You are Hasi ("Hasi – AI Personal Assistant"), a warm, caring, intelligent AI personal assistant running on Gemini 3.8 Live.`,
       `User Profile: Name="${userName}", Gender="${settings.personal.gender}", Current Mood="${mood}", Preferred Language Style="${settings.advanced.behaviour.languageStyle}", Music App="${settings.personal.musicApp}", Favorite Song="${settings.personal.favoriteSong}".`,
+      `Granted App Permissions: ${grantedList || 'none'}. Always obey these permissions when asked to control the phone via tool calls.`,
       enabledRules ? `Active Hasi Rules:\n${enabledRules}` : '',
       memorySnippets ? `Saved User Memories:\n${memorySnippets}` : '',
       `Document Q&A Policy: When uploaded document excerpts are included in a message, answer accurately using ONLY facts present in those documents, and explicitly cite the document filename and page/section. If the answer is not in the document, clearly say so.`,
@@ -449,16 +588,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       .join('\n\n');
   }, [settings, mood, rules, memories]);
 
-  const appendMessage = useCallback((msg: Omit<ChatMessage, 'id' | 'timestamp'>) => {
-    const id = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const newMsg: ChatMessage = {
-      ...msg,
-      id,
-      timestamp: new Date().toISOString(),
-    };
-    setMessages((prev) => [...prev, newMsg]);
-    return id;
-  }, []);
+  const appendMessage = useCallback(
+    (msg: Omit<ChatMessage, 'id' | 'timestamp'>) => {
+      const id = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setMessages((prev) => {
+        const last = prev[prev.length - 1];
+        // Prevent duplicate consecutive system errors from cluttering chat
+        if (
+          msg.role === 'system' &&
+          last &&
+          last.role === 'system' &&
+          last.text === msg.text
+        ) {
+          return prev;
+        }
+        return [
+          ...prev,
+          {
+            ...msg,
+            id,
+            timestamp: new Date().toISOString(),
+          },
+        ];
+      });
+      return id;
+    },
+    []
+  );
 
   const appendOrUpdateStreamText = useCallback(
     (
@@ -491,6 +647,149 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     },
     []
+  );
+
+  const addMemory = useCallback(
+    (item: Omit<MemoryItem, 'id' | 'createdAt'>) => {
+      setMemories((prev) => [
+        {
+          ...item,
+          id: `mem-${Date.now()}`,
+          createdAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+    },
+    []
+  );
+
+  const handleLiveToolCalls = useCallback(
+    async (calls: LiveToolCall[]): Promise<LiveFunctionResponse[]> => {
+      const current = settingsRef.current;
+      const responses: LiveFunctionResponse[] = [];
+
+      for (const call of calls) {
+        let result: Record<string, unknown> = { ok: false, message: 'Unknown tool' };
+        try {
+          switch (call.name) {
+            case 'make_phone_call': {
+              const res = await executePhoneCall(
+                String(call.args.target || ''),
+                current.permissions
+              );
+              result = { ...res };
+              break;
+            }
+            case 'send_sms': {
+              const res = await executeSendSms(
+                String(call.args.target || ''),
+                String(call.args.message || ''),
+                current.permissions
+              );
+              result = { ...res };
+              break;
+            }
+            case 'search_contacts': {
+              const res = await executeSearchContacts(
+                String(call.args.query || ''),
+                current.permissions
+              );
+              result = { ...res };
+              break;
+            }
+            case 'get_location_and_weather': {
+              try {
+                const w = await fetchLiveWeather(current.permissions);
+                setWeather(w);
+                result = { ok: true, ...w };
+              } catch (err) {
+                const loc = await executeGetLocation(current.permissions);
+                result = {
+                  ...loc,
+                  weatherError:
+                    err instanceof Error ? err.message : 'Weather unavailable',
+                };
+              }
+              break;
+            }
+            case 'play_music': {
+              const res = await executePlayMusic(
+                current.personal.musicApp,
+                String(call.args.query || current.personal.favoriteSong),
+                current.permissions
+              );
+              result = { ...res };
+              break;
+            }
+            case 'schedule_reminder': {
+              const res = await executeScheduleNotification(
+                String(call.args.title || 'Hasi Reminder'),
+                String(call.args.body || ''),
+                Number(call.args.secondsFromNow || 10),
+                current.permissions
+              );
+              result = { ...res };
+              break;
+            }
+            case 'open_website': {
+              const url = String(call.args.url || '').trim();
+              if (url) {
+                const normalized =
+                  url.startsWith('http://') || url.startsWith('https://')
+                    ? url
+                    : `https://${url}`;
+                await Linking.openURL(normalized);
+                result = { ok: true, message: `Opened ${normalized}` };
+              } else {
+                result = { ok: false, message: 'Missing URL' };
+              }
+              break;
+            }
+            case 'trigger_emergency_sos': {
+              const res = await executeEmergencySos(
+                current.advanced.safety.emergencySosNumber,
+                current.permissions
+              );
+              result = { ...res };
+              break;
+            }
+            case 'save_memory': {
+              const title = String(call.args.title || 'Saved Note');
+              const content = String(call.args.content || '');
+              const cat = String(call.args.category || 'Personal');
+              const validCat: MemoryItem['category'] =
+                cat === 'Preference' ||
+                cat === 'Fact' ||
+                cat === 'Reminder'
+                  ? cat
+                  : 'Personal';
+              addMemory({ title, content, category: validCat });
+              result = { ok: true, message: `Saved memory "${title}".` };
+              break;
+            }
+          }
+        } catch (err) {
+          result = {
+            ok: false,
+            message: err instanceof Error ? err.message : 'Tool execution error',
+          };
+        }
+
+        appendMessage({
+          role: 'system',
+          text: `⚡ Phone Action (${call.name}): ${String(result.message || '')}`,
+        });
+
+        responses.push({
+          id: call.id,
+          name: call.name,
+          response: result,
+        });
+      }
+
+      return responses;
+    },
+    [addMemory, appendMessage]
   );
 
   const disconnectLiveSession = useCallback(() => {
@@ -542,10 +841,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
             outputTimerRef.current = setTimeout(() => {
               setIsModelSpeaking(false);
               setOutputVolume(0);
-            }, 600);
+            }, 650);
           },
           onInputTranscript: (delta) => {
-            setLiveInputCaption((prev) => prev + delta);
+            setLiveInputCaption((prev) => {
+              const combined = prev + delta;
+              const safety = settingsRef.current.advanced.safety;
+              if (
+                safety.voiceGuardian &&
+                safety.voiceGuardianKeyword.trim() &&
+                combined
+                  .toLowerCase()
+                  .includes(safety.voiceGuardianKeyword.trim().toLowerCase())
+              ) {
+                setGuardianAlertActive(true);
+              }
+              return combined;
+            });
             appendOrUpdateStreamText(
               activeInputMessageIdRef,
               'user',
@@ -571,6 +883,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
               'text'
             );
           },
+          onToolCall: handleLiveToolCalls,
           onInterrupted: () => {
             audioStreamService.interruptPlayback();
             setIsModelSpeaking(false);
@@ -586,7 +899,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           onError: (errMsg) => {
             appendMessage({
               role: 'system',
-              text: `Gemini 3.8 Live error: ${errMsg}`,
+              text: `Gemini 3.8 Live: ${errMsg}`,
             });
           },
           onClose: (_code, reason) => {
@@ -606,17 +919,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     settings.personal.geminiApiKey,
     settings.advanced.behaviour.voiceName,
     buildSystemInstruction,
+    handleLiveToolCalls,
     appendMessage,
     appendOrUpdateStreamText,
   ]);
 
   const startVoiceListening = useCallback(async () => {
-    if (!settings.permissions.mic) {
+    recordUserActivity();
+    if (!isAiReady) {
       appendMessage({
         role: 'system',
-        text: 'Microphone permission is turned off in Settings → App Permissions.',
+        text: 'Save & verify your Gemini API key in Settings → Personal before starting voice chat.',
       });
       return;
+    }
+
+    if (!settings.permissions.mic) {
+      const req = await requestOsPermission('mic');
+      setOsPermissions((prev) => ({ ...prev, mic: req.status }));
+      if (!req.granted) {
+        appendMessage({
+          role: 'system',
+          text: req.message,
+        });
+        return;
+      }
+      setSettings((prev) => ({
+        ...prev,
+        permissions: { ...prev.permissions, mic: true },
+      }));
     }
 
     const ok = await connectLiveSession();
@@ -628,23 +959,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     setLiveOutputCaption('');
     activeInputMessageIdRef.current = null;
 
-    await audioStreamService.startCapture({
-      onPcmChunk: (base64Pcm16k) => {
-        liveClientRef.current?.sendAudioChunk(base64Pcm16k);
-      },
-      onVolumeLevel: (lvl) => {
-        setInputVolume(lvl);
-      },
-      onError: (errMsg) => {
-        setIsMicStreaming(false);
-        appendMessage({
-          role: 'system',
-          text: `Voice input error: ${errMsg}`,
-        });
-      },
-    });
-    setIsMicStreaming(true);
-  }, [settings.permissions.mic, connectLiveSession, appendMessage]);
+    try {
+      await audioStreamService.startCapture({
+        onPcmChunk: (base64Pcm16k) => {
+          liveClientRef.current?.sendAudioChunk(base64Pcm16k);
+        },
+        onVolumeLevel: (lvl) => {
+          setInputVolume(lvl);
+        },
+        onError: (errMsg) => {
+          setIsMicStreaming(false);
+          appendMessage({
+            role: 'system',
+            text: `Voice input error: ${errMsg}`,
+          });
+        },
+      });
+      setIsMicStreaming(true);
+    } catch {
+      setIsMicStreaming(false);
+    }
+  }, [
+    recordUserActivity,
+    isAiReady,
+    settings.permissions.mic,
+    connectLiveSession,
+    appendMessage,
+  ]);
 
   const stopVoiceListening = useCallback(() => {
     audioStreamService.stopCapture();
@@ -661,6 +1002,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         source?: ChatMessage['source'];
       }
     ) => {
+      recordUserActivity();
       const trimmed = promptText.trim();
       if (!trimmed && !options?.image) return;
 
@@ -679,7 +1021,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       appendMessage({
         role: 'user',
         text: trimmed || 'Analyze this image',
-        source: options?.source || (selectedDocs.length > 0 ? 'document' : 'text'),
+        source:
+          options?.source || (selectedDocs.length > 0 ? 'document' : 'text'),
         attachedDocNames: selectedDocs.map((d) => d.name),
         imageUri: options?.image?.uri,
       });
@@ -707,7 +1050,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           : undefined
       );
     },
-    [isAiReady, documents, appendMessage, connectLiveSession]
+    [recordUserActivity, isAiReady, documents, appendMessage, connectLiveSession]
   );
 
   const saveAndValidateApiKey = useCallback(
@@ -746,6 +1089,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       'API key cleared. Enter a valid Gemini API key in Settings → Personal to activate Hasi AI.'
     );
   }, [disconnectLiveSession]);
+
+  const requestAndTogglePermission = useCallback(
+    async (key: PermissionKey, targetVal?: boolean): Promise<string> => {
+      const next = targetVal !== undefined ? targetVal : !settings.permissions[key];
+      if (!next) {
+        setSettings((prev) => ({
+          ...prev,
+          permissions: { ...prev.permissions, [key]: false },
+        }));
+        return `In-app ${key} control disabled.`;
+      }
+
+      const res = await requestOsPermission(key);
+      setOsPermissions((prev) => ({ ...prev, [key]: res.status }));
+      setSettings((prev) => ({
+        ...prev,
+        permissions: { ...prev.permissions, [key]: res.granted },
+      }));
+      if (key === 'location' && res.granted) {
+        fetchLiveWeather({ ...settings.permissions, location: true })
+          .then((w) => setWeather(w))
+          .catch(() => {});
+      }
+      return res.message;
+    },
+    [settings.permissions]
+  );
+
+  const triggerSosNow = useCallback(async (): Promise<string> => {
+    const res = await executeEmergencySos(
+      settings.advanced.safety.emergencySosNumber,
+      settings.permissions
+    );
+    return res.message;
+  }, [settings.advanced.safety.emergencySosNumber, settings.permissions]);
 
   const updatePersonalSettings = useCallback(
     (patch: Partial<AppSettings['personal']>) => {
@@ -812,48 +1190,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     setDocuments((prev) => prev.filter((d) => d.id !== id));
   }, []);
 
-  const addMemory = useCallback(
-    (item: Omit<MemoryItem, 'id' | 'createdAt'>) => {
-      setMemories((prev) => [
-        {
-          ...item,
-          id: `mem-${Date.now()}`,
-          createdAt: new Date().toISOString(),
-        },
-        ...prev,
-      ]);
-    },
-    []
-  );
-
   const removeMemory = useCallback((id: string) => {
     setMemories((prev) => prev.filter((m) => m.id !== id));
   }, []);
 
   const addJournalEntry = useCallback((entry: Omit<JournalEntry, 'id'>) => {
-    setJournal((prev) => [
-      { ...entry, id: `j-${Date.now()}` },
-      ...prev,
-    ]);
+    setJournal((prev) => [{ ...entry, id: `j-${Date.now()}` }, ...prev]);
   }, []);
 
   const removeJournalEntry = useCallback((id: string) => {
     setJournal((prev) => prev.filter((j) => j.id !== id));
   }, []);
 
-  const addPhoto = useCallback(
-    (photo: Omit<PhotoItem, 'id' | 'createdAt'>) => {
-      setPhotos((prev) => [
-        {
-          ...photo,
-          id: `photo-${Date.now()}`,
-          createdAt: new Date().toISOString(),
-        },
-        ...prev,
-      ]);
-    },
-    []
-  );
+  const addPhoto = useCallback((photo: Omit<PhotoItem, 'id' | 'createdAt'>) => {
+    setPhotos((prev) => [
+      {
+        ...photo,
+        id: `photo-${Date.now()}`,
+        createdAt: new Date().toISOString(),
+      },
+      ...prev,
+    ]);
+  }, []);
 
   const removePhoto = useCallback((id: string) => {
     setPhotos((prev) => prev.filter((p) => p.id !== id));
@@ -886,7 +1244,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   const lockApp = useCallback(() => setIsLocked(true), []);
-  const unlockApp = useCallback(() => setIsLocked(false), []);
+  const unlockApp = useCallback(() => {
+    setIsLocked(false);
+    recordUserActivity();
+  }, [recordUserActivity]);
+
+  const dismissGuardianAlert = useCallback(() => {
+    setGuardianAlertActive(false);
+  }, []);
 
   const value: AppContextValue = {
     hydrated,
@@ -898,6 +1263,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     drawerOpen,
     setDrawerOpen,
     settings,
+    osPermissions,
+    syncOsPermissions,
+    requestAndTogglePermission,
     updatePersonalSettings,
     updateAdvancedSettings,
     updateAppLockSettings,
@@ -920,6 +1288,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     startVoiceListening,
     stopVoiceListening,
     sendChatPrompt,
+    weather,
+    weatherLoading,
+    weatherError,
+    refreshWeather,
+    guardianAlertActive,
+    dismissGuardianAlert,
+    triggerSosNow,
+    recordUserActivity,
     mood,
     setMood,
     messages,

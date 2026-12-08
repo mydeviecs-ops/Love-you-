@@ -8,14 +8,14 @@ import {
   View,
 } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
-import { Fingerprint, Lock, Mic, Delete } from 'lucide-react-native';
+import { Delete, Fingerprint, Lock, Mic, ScanFace } from 'lucide-react-native';
 import { useApp } from '../context/AppContext';
 import { ThemeBackground } from './ThemeBackground';
 import { GlassCard, PinkButton } from './GlassCard';
 import { HasiColors, HasiRadii, HasiTypography } from '../theme/theme';
 
 /**
- * Full-screen App Lock & Privacy overlay supporting PIN, Fingerprint, and Voice Passphrase.
+ * Full-screen App Lock & Privacy overlay supporting PIN, Fingerprint, Face/Chehre Biometric, and Voice Passphrase.
  */
 export const AppLockOverlay: React.FC = () => {
   const { settings, unlockApp } = useApp();
@@ -33,13 +33,13 @@ export const AppLockOverlay: React.FC = () => {
         setPinEntry('');
         unlockApp();
       } else {
-        setErrorMsg('Incorrect PIN. Default is 1234 unless changed in Settings.');
+        setErrorMsg('Incorrect PIN. Check App Lock settings (default 1234).');
         setTimeout(() => setPinEntry(''), 350);
       }
     }
   };
 
-  const handleFingerprint = async () => {
+  const handleBiometric = async (mode: 'fingerprint' | 'face') => {
     setErrorMsg('');
     if (Platform.OS === 'web') {
       unlockApp();
@@ -47,20 +47,29 @@ export const AppLockOverlay: React.FC = () => {
     }
     try {
       const hasHardware = await LocalAuthentication.hasHardwareAsync();
-      if (!hasHardware) {
-        setErrorMsg('Biometric hardware unavailable on this device. Use PIN.');
+      const enrolled = await LocalAuthentication.isEnrolledAsync();
+      if (!hasHardware || !enrolled) {
+        setErrorMsg(
+          mode === 'face'
+            ? 'Face / Biometric unlock is not enrolled in Android Settings. Use PIN.'
+            : 'Fingerprint is not enrolled on this device. Use PIN.'
+        );
         return;
       }
       const res = await LocalAuthentication.authenticateAsync({
-        promptMessage: 'Unlock Hasi Assistant',
+        promptMessage:
+          mode === 'face'
+            ? 'Face / Chehre Unlock — Hasi Assistant'
+            : 'Fingerprint Unlock — Hasi Assistant',
+        fallbackLabel: 'Use PIN',
       });
       if (res.success) {
         unlockApp();
       } else {
-        setErrorMsg('Biometric verification cancelled or failed.');
+        setErrorMsg('Biometric verification cancelled or did not match.');
       }
     } catch {
-      setErrorMsg('Biometric check unavailable.');
+      setErrorMsg('Biometric authentication unavailable.');
     }
   };
 
@@ -87,7 +96,7 @@ export const AppLockOverlay: React.FC = () => {
             </View>
             <Text style={styles.title}>App Locked</Text>
             <Text style={styles.subtitle}>
-              Enter your PIN or use enabled biometric / voice unlock
+              Enter your PIN or use enabled Biometric / Face / Voice unlock
             </Text>
 
             {settings.appLock.pinEnabled && (
@@ -151,7 +160,7 @@ export const AppLockOverlay: React.FC = () => {
                   <TextInput
                     value={voiceEntry}
                     onChangeText={setVoiceEntry}
-                    placeholder={`Say or type "${settings.appLock.voicePassphrase}"`}
+                    placeholder={`Enter "${settings.appLock.voicePassphrase}"`}
                     placeholderTextColor={HasiColors.textMuted}
                     style={styles.voiceInput}
                   />
@@ -160,14 +169,28 @@ export const AppLockOverlay: React.FC = () => {
               </View>
             )}
 
-            {settings.appLock.fingerprintEnabled && (
-              <PinkButton
-                label="Unlock with Fingerprint"
-                variant="outline"
-                onPress={handleFingerprint}
-                icon={<Fingerprint size={18} color={HasiColors.hotPink} />}
-                style={{ width: '100%', marginTop: 10 }}
-              />
+            {(settings.appLock.fingerprintEnabled ||
+              settings.advanced.safety.faceChehre) && (
+              <View style={styles.bioRow}>
+                {settings.appLock.fingerprintEnabled && (
+                  <PinkButton
+                    label="Fingerprint"
+                    variant="outline"
+                    onPress={() => handleBiometric('fingerprint')}
+                    icon={<Fingerprint size={17} color={HasiColors.hotPink} />}
+                    style={{ flex: 1 }}
+                  />
+                )}
+                {settings.advanced.safety.faceChehre && (
+                  <PinkButton
+                    label="Face / Chehre"
+                    variant="outline"
+                    onPress={() => handleBiometric('face')}
+                    icon={<ScanFace size={17} color={HasiColors.hotPink} />}
+                    style={{ flex: 1 }}
+                  />
+                )}
+              </View>
             )}
 
             {!!errorMsg && <Text style={styles.errorText}>{errorMsg}</Text>}
@@ -289,6 +312,12 @@ const styles = StyleSheet.create({
     color: HasiColors.textPrimary,
     borderWidth: 1,
     borderColor: HasiColors.glassBorder,
+  },
+  bioRow: {
+    flexDirection: 'row',
+    gap: 8,
+    width: '100%',
+    marginTop: 12,
   },
   errorText: {
     marginTop: 10,

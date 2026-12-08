@@ -8,6 +8,8 @@ import {
   ViewStyle,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import { useApp } from '../context/AppContext';
+import { triggerHapticTap } from '../services/phoneControlService';
 import {
   HasiColors,
   HasiRadii,
@@ -27,11 +29,27 @@ export const GlassCard: React.FC<GlassCardProps> = ({
   style,
   strong = false,
 }) => {
+  const { settings } = useApp();
+  const intensity = settings.advanced.appearance.glassIntensity;
+
+  const bgOverride =
+    intensity === 'Soft'
+      ? strong
+        ? 'rgba(255, 255, 255, 0.66)'
+        : 'rgba(255, 255, 255, 0.44)'
+      : intensity === 'Crystal'
+      ? strong
+        ? 'rgba(255, 255, 255, 0.9)'
+        : 'rgba(255, 255, 255, 0.72)'
+      : strong
+      ? HasiColors.glassBgStrong
+      : HasiColors.glassBg;
+
   return (
     <View
       style={[
         styles.card,
-        strong && styles.cardStrong,
+        { backgroundColor: bgOverride },
         HasiShadows.card,
         style,
       ]}
@@ -58,10 +76,18 @@ export const PinkButton: React.FC<PinkButtonProps> = ({
   disabled = false,
   style,
 }) => {
+  const { settings, recordUserActivity } = useApp();
+
+  const handlePress = () => {
+    recordUserActivity();
+    triggerHapticTap(settings.advanced.typing.typingFeedback);
+    onPress();
+  };
+
   if (variant === 'primary') {
     return (
       <Pressable
-        onPress={onPress}
+        onPress={handlePress}
         disabled={disabled}
         style={({ pressed }) => [
           styles.btnWrap,
@@ -86,7 +112,7 @@ export const PinkButton: React.FC<PinkButtonProps> = ({
 
   return (
     <Pressable
-      onPress={onPress}
+      onPress={handlePress}
       disabled={disabled}
       style={({ pressed }) => [
         styles.btnSecondary,
@@ -116,9 +142,6 @@ const styles = StyleSheet.create({
     borderColor: HasiColors.glassBorder,
     borderRadius: HasiRadii.lg,
     padding: HasiSpacing.md,
-  },
-  cardStrong: {
-    backgroundColor: HasiColors.glassBgStrong,
   },
   btnWrap: {
     borderRadius: HasiRadii.pill,

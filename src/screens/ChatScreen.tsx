@@ -35,7 +35,15 @@ export const ChatScreen: React.FC = () => {
     startVoiceListening,
     stopVoiceListening,
     setActiveRoute,
+    settings,
   } = useApp();
+
+  const fontScale =
+    settings.advanced.appearance.fontSize === 'Compact'
+      ? 0.92
+      : settings.advanced.appearance.fontSize === 'Large'
+      ? 1.12
+      : 1;
 
   const [inputText, setInputText] = useState('');
   const [useDocs, setUseDocs] = useState(true);
@@ -147,6 +155,7 @@ export const ChatScreen: React.FC = () => {
           messages.map((msg) => {
             const isUser = msg.role === 'user';
             const isSystem = msg.role === 'system';
+            const isActionNote = isSystem && msg.text.startsWith('⚡');
             return (
               <View
                 key={msg.id}
@@ -164,6 +173,8 @@ export const ChatScreen: React.FC = () => {
                     styles.bubble,
                     isUser
                       ? styles.userBubble
+                      : isActionNote
+                      ? styles.actionBubble
                       : isSystem
                       ? styles.systemBubble
                       : styles.hasiBubble,
@@ -183,8 +194,18 @@ export const ChatScreen: React.FC = () => {
                   <Text
                     style={[
                       styles.msgText,
+                      { fontSize: 13.5 * fontScale },
                       isUser && { color: '#FFFFFF' },
-                      isSystem && { color: HasiColors.error, fontSize: 12 },
+                      isActionNote && {
+                        color: HasiColors.deepPurple,
+                        fontSize: 12,
+                        fontWeight: '700',
+                      },
+                      isSystem &&
+                        !isActionNote && {
+                          color: HasiColors.error,
+                          fontSize: 12,
+                        },
                     ]}
                   >
                     {msg.text}
@@ -220,7 +241,9 @@ export const ChatScreen: React.FC = () => {
             placeholder="Message Gemini 3.8 Live..."
             placeholderTextColor={HasiColors.textMuted}
             style={styles.input}
-            onSubmitEditing={handleSend}
+            onSubmitEditing={
+              settings.advanced.typing.autoSendOnEnter ? handleSend : undefined
+            }
           />
 
           <Pressable
@@ -349,6 +372,11 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255, 235, 238, 0.92)',
     borderWidth: 1,
     borderColor: 'rgba(220, 38, 38, 0.25)',
+  },
+  actionBubble: {
+    backgroundColor: 'rgba(243, 232, 255, 0.94)',
+    borderWidth: 1,
+    borderColor: 'rgba(124, 58, 237, 0.28)',
   },
   msgText: {
     fontSize: 13.5,

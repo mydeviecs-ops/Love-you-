@@ -1,13 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Animated, Platform, StyleSheet, View } from 'react-native';
+import { Animated, Platform, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
+import { AlertTriangle, Hand } from 'lucide-react-native';
 import { AppProvider, useApp } from './src/context/AppContext';
 import { ThemeBackground } from './src/components/ThemeBackground';
 import { HeaderBar } from './src/components/HeaderBar';
 import { BottomNav } from './src/components/BottomNav';
 import { DrawerMenu } from './src/components/DrawerMenu';
 import { AppLockOverlay } from './src/components/AppLockOverlay';
+import { GlassCard, PinkButton } from './src/components/GlassCard';
 import { SplashScreen } from './src/screens/SplashScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { ScanScreen } from './src/screens/ScanScreen';
@@ -21,6 +23,7 @@ import { BrowserScreen } from './src/screens/BrowserScreen';
 import { GamesScreen } from './src/screens/GamesScreen';
 import { RulesScreen } from './src/screens/RulesScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
+import { HasiColors } from './src/theme/theme';
 import { ActiveRoute } from './src/types/app';
 
 const USE_NATIVE_DRIVER = Platform.OS !== 'web';
@@ -41,7 +44,16 @@ const SCREEN_TITLES: Record<ActiveRoute, string> = {
 };
 
 const MainShell: React.FC = () => {
-  const { activeRoute, settings, isLocked } = useApp();
+  const {
+    activeRoute,
+    settings,
+    updateAdvancedSettings,
+    isLocked,
+    guardianAlertActive,
+    dismissGuardianAlert,
+    triggerSosNow,
+    recordUserActivity,
+  } = useApp();
 
   const renderScreen = () => {
     switch (activeRoute) {
@@ -79,7 +91,10 @@ const MainShell: React.FC = () => {
       showSparkles={settings.advanced.appearance.showSparkles}
       showClouds={settings.advanced.appearance.showClouds}
     >
-      <SafeAreaView style={styles.safeArea}>
+      <SafeAreaView
+        style={styles.safeArea}
+        onTouchStart={recordUserActivity}
+      >
         <HeaderBar title={SCREEN_TITLES[activeRoute]} />
         <View style={styles.screenBody}>{renderScreen()}</View>
         <BottomNav />
@@ -87,12 +102,63 @@ const MainShell: React.FC = () => {
 
       <DrawerMenu />
       {isLocked && <AppLockOverlay />}
+
+      {/* Touch Guard Pocket Shield */}
+      {settings.advanced.safety.touchGuard && !isLocked && (
+        <View style={styles.touchGuardOverlay}>
+          <GlassCard strong style={styles.overlayCard}>
+            <Hand size={30} color={HasiColors.hotPink} />
+            <Text style={styles.overlayTitle}>Touch Guard Active</Text>
+            <Text style={styles.overlaySub}>
+              Accidental touch protection is enabled. Tap below to unlock the screen.
+            </Text>
+            <PinkButton
+              label="Disable Touch Guard"
+              onPress={() =>
+                updateAdvancedSettings((prev) => ({
+                  ...prev,
+                  safety: { ...prev.safety, touchGuard: false },
+                }))
+              }
+            />
+          </GlassCard>
+        </View>
+      )}
+
+      {/* Voice Guardian Keyword Alert */}
+      {guardianAlertActive && (
+        <View style={styles.touchGuardOverlay}>
+          <GlassCard strong style={styles.overlayCard}>
+            <AlertTriangle size={32} color={HasiColors.error} />
+            <Text style={[styles.overlayTitle, { color: HasiColors.error }]}>
+              Voice Guardian Triggered!
+            </Text>
+            <Text style={styles.overlaySub}>
+              Detected guardian keyword &quot;
+              {settings.advanced.safety.voiceGuardianKeyword}&quot;.
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <PinkButton
+                label="Send SOS"
+                onPress={async () => {
+                  await triggerSosNow();
+                  dismissGuardianAlert();
+                }}
+              />
+              <PinkButton
+                label="Dismiss"
+                variant="soft"
+                onPress={dismissGuardianAlert}
+              />
+            </View>
+          </GlassCard>
+        </View>
+      )}
     </ThemeBackground>
   );
 };
 
 export default function App() {
-  // Show Splash ONLY once at app launch, then fade smoothly (0.6s) into MainShell
   const [showSplash, setShowSplash] = useState(true);
   const splashOpacity = useRef(new Animated.Value(1)).current;
   const mainOpacity = useRef(new Animated.Value(0)).current;
@@ -131,7 +197,9 @@ export default function App() {
       <AppProvider>
         <StatusBar style="dark" />
         <View style={styles.root}>
-          <Animated.View style={[StyleSheet.absoluteFill, { opacity: mainOpacity }]}>
+          <Animated.View
+            style={[StyleSheet.absoluteFill, { opacity: mainOpacity }]}
+          >
             <MainShell />
           </Animated.View>
 
@@ -157,5 +225,32 @@ const styles = StyleSheet.create({
   },
   screenBody: {
     flex: 1,
+  },
+  touchGuardOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(45, 22, 64, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  overlayCard: {
+    width: '100%',
+    maxWidth: 340,
+    alignItems: 'center',
+    gap: 10,
+  },
+  overlayTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: HasiColors.deepPurple,
+  },
+  overlaySub: {
+    fontSize: 13,
+    color: HasiColors.textSecondary,
+    textAlign: 'center',
   },
 });

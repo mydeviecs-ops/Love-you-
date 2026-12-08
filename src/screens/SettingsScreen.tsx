@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -19,6 +18,7 @@ import {
   Contact,
   Eye,
   EyeOff,
+  ExternalLink,
   Fingerprint,
   Hand,
   Image as ImageIcon,
@@ -29,6 +29,7 @@ import {
   Mic,
   Phone,
   PhoneCall,
+  RefreshCw,
   ScanFace,
   Shield,
   ShieldCheck,
@@ -40,8 +41,10 @@ import {
 } from 'lucide-react-native';
 import { useApp } from '../context/AppContext';
 import { GlassCard, PinkButton } from '../components/GlassCard';
+import { openSystemAppSettings } from '../services/permissionsService';
 import { HasiColors, HasiRadii } from '../theme/theme';
 import {
+  AdvancedSettings,
   GeminiVoiceName,
   PermissionKey,
   PersonalSettings,
@@ -69,7 +72,27 @@ const THEMES: Array<{ key: ThemePreset; label: string }> = [
   { key: 'peachBlossom', label: 'Peach' },
 ];
 
+const GLASS_MODES: AdvancedSettings['appearance']['glassIntensity'][] = [
+  'Soft',
+  'Frosted',
+  'Crystal',
+];
+
+const FONT_SIZES: AdvancedSettings['appearance']['fontSize'][] = [
+  'Compact',
+  'Standard',
+  'Large',
+];
+
+const LANGUAGE_STYLES: AdvancedSettings['behaviour']['languageStyle'][] = [
+  'English',
+  'Hinglish',
+  'Friendly Bilingual',
+];
+
 const VOICES: GeminiVoiceName[] = ['Kore', 'Aoede', 'Puck', 'Charon', 'Zephyr'];
+
+const LOCK_TIMEOUTS = [30, 60, 120];
 
 const PERMISSION_ROWS: Array<{
   key: PermissionKey;
@@ -98,7 +121,7 @@ const PERMISSION_ROWS: Array<{
   {
     key: 'location',
     label: 'Location',
-    desc: 'Weather & Emergency SOS location sharing',
+    desc: 'Live GPS Weather & Emergency SOS coordinates',
     icon: <MapPin size={17} color={HasiColors.hotPink} />,
   },
   {
@@ -110,7 +133,7 @@ const PERMISSION_ROWS: Array<{
   {
     key: 'audio',
     label: 'Audio',
-    desc: '24 kHz natural voice replies & music playback',
+    desc: '24 kHz natural voice replies & music control',
     icon: <Volume2 size={17} color={HasiColors.hotPink} />,
   },
   {
@@ -122,7 +145,7 @@ const PERMISSION_ROWS: Array<{
   {
     key: 'notifications',
     label: 'Notifications',
-    desc: 'Reminders, study nudges & Guardian alerts',
+    desc: 'Real local phone reminders & Guardian alerts',
     icon: <Bell size={17} color={HasiColors.hotPink} />,
   },
   {
@@ -150,15 +173,18 @@ export const SettingsScreen: React.FC = () => {
     settingsTab,
     setSettingsTab,
     settings,
+    osPermissions,
+    syncOsPermissions,
+    requestAndTogglePermission,
     updatePersonalSettings,
     updateAdvancedSettings,
     updateAppLockSettings,
-    togglePermission,
     apiKeyStatus,
     apiKeyStatusMessage,
     saveAndValidateApiKey,
     clearApiKey,
     lockApp,
+    triggerSosNow,
   } = useApp();
 
   const [apiKeyDraft, setApiKeyDraft] = useState(
@@ -166,46 +192,20 @@ export const SettingsScreen: React.FC = () => {
   );
   const [showKey, setShowKey] = useState(false);
   const [permFeedback, setPermFeedback] = useState('');
+  const [sosFeedback, setSosFeedback] = useState('');
 
   useEffect(() => {
     setApiKeyDraft(settings.personal.geminiApiKey);
   }, [settings.personal.geminiApiKey]);
 
   const handlePermissionToggle = async (key: PermissionKey) => {
-    const next = !settings.permissions[key];
-    setPermFeedback('');
+    const msg = await requestAndTogglePermission(key);
+    setPermFeedback(msg);
+  };
 
-    if (
-      next &&
-      key === 'mic' &&
-      Platform.OS === 'web' &&
-      typeof navigator !== 'undefined' &&
-      navigator.mediaDevices?.getUserMedia
-    ) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        stream.getTracks().forEach((t) => t.stop());
-        setPermFeedback('Browser microphone permission granted.');
-      } catch {
-        setPermFeedback('Browser denied microphone access.');
-      }
-    }
-
-    if (
-      next &&
-      key === 'notifications' &&
-      Platform.OS === 'web' &&
-      typeof Notification !== 'undefined' &&
-      Notification.requestPermission
-    ) {
-      try {
-        await Notification.requestPermission();
-      } catch {
-        // ignore
-      }
-    }
-
-    togglePermission(key, next);
+  const handleTestSos = async () => {
+    const msg = await triggerSosNow();
+    setSosFeedback(msg);
   };
 
   return (
@@ -225,9 +225,7 @@ export const SettingsScreen: React.FC = () => {
               onPress={() => setSettingsTab(t.key)}
               style={[styles.tabPill, active && styles.tabPillActive]}
             >
-              <Text
-                style={[styles.tabText, active && { color: '#FFFFFF' }]}
-              >
+              <Text style={[styles.tabText, active && { color: '#FFFFFF' }]}>
                 {t.label}
               </Text>
             </Pressable>
@@ -447,6 +445,56 @@ export const SettingsScreen: React.FC = () => {
                 })}
               </View>
 
+              <Text style={styles.fieldLabel}>Glass Panel Intensity</Text>
+              <View style={styles.chipsRow}>
+                {GLASS_MODES.map((g) => {
+                  const active = settings.advanced.appearance.glassIntensity === g;
+                  return (
+                    <Pressable
+                      key={g}
+                      onPress={() =>
+                        updateAdvancedSettings((prev) => ({
+                          ...prev,
+                          appearance: { ...prev.appearance, glassIntensity: g },
+                        }))
+                      }
+                      style={[styles.chip, active && styles.chipActive]}
+                    >
+                      <Text
+                        style={[styles.chipText, active && { color: '#FFFFFF' }]}
+                      >
+                        {g}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <Text style={styles.fieldLabel}>Font Size</Text>
+              <View style={styles.chipsRow}>
+                {FONT_SIZES.map((fs) => {
+                  const active = settings.advanced.appearance.fontSize === fs;
+                  return (
+                    <Pressable
+                      key={fs}
+                      onPress={() =>
+                        updateAdvancedSettings((prev) => ({
+                          ...prev,
+                          appearance: { ...prev.appearance, fontSize: fs },
+                        }))
+                      }
+                      style={[styles.chip, active && styles.chipActive]}
+                    >
+                      <Text
+                        style={[styles.chipText, active && { color: '#FFFFFF' }]}
+                      >
+                        {fs}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
               <ToggleRow
                 label="Floating Clouds"
                 value={settings.advanced.appearance.showClouds}
@@ -496,6 +544,32 @@ export const SettingsScreen: React.FC = () => {
                 })}
               </View>
 
+              <Text style={styles.fieldLabel}>Language Style</Text>
+              <View style={styles.chipsRow}>
+                {LANGUAGE_STYLES.map((ls) => {
+                  const active =
+                    settings.advanced.behaviour.languageStyle === ls;
+                  return (
+                    <Pressable
+                      key={ls}
+                      onPress={() =>
+                        updateAdvancedSettings((prev) => ({
+                          ...prev,
+                          behaviour: { ...prev.behaviour, languageStyle: ls },
+                        }))
+                      }
+                      style={[styles.chip, active && styles.chipActive]}
+                    >
+                      <Text
+                        style={[styles.chipText, active && { color: '#FFFFFF' }]}
+                      >
+                        {ls}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
               <ToggleRow
                 label="Auto-Listen when opening Orb"
                 value={settings.advanced.behaviour.autoListenOnOrb}
@@ -536,6 +610,16 @@ export const SettingsScreen: React.FC = () => {
                   }))
                 }
               />
+              <ToggleRow
+                label="Typing & Touch Haptic Feedback"
+                value={settings.advanced.typing.typingFeedback}
+                onToggle={(val) =>
+                  updateAdvancedSettings((prev) => ({
+                    ...prev,
+                    typing: { ...prev.typing, typingFeedback: val },
+                  }))
+                }
+              />
             </GlassCard>
 
             <GlassCard strong style={styles.card}>
@@ -547,7 +631,7 @@ export const SettingsScreen: React.FC = () => {
               <ToggleRow
                 icon={<Mic size={16} color={HasiColors.deepPurple} />}
                 label="Voice Guardian"
-                sub={`Keyword: "${settings.advanced.safety.voiceGuardianKeyword}"`}
+                sub="Triggers alert banner when keyword is spoken live"
                 value={settings.advanced.safety.voiceGuardian}
                 onToggle={(val) =>
                   updateAdvancedSettings((prev) => ({
@@ -556,10 +640,24 @@ export const SettingsScreen: React.FC = () => {
                   }))
                 }
               />
+              <Text style={styles.fieldLabel}>Voice Guardian Keyword</Text>
+              <TextInput
+                value={settings.advanced.safety.voiceGuardianKeyword}
+                onChangeText={(voiceGuardianKeyword) =>
+                  updateAdvancedSettings((prev) => ({
+                    ...prev,
+                    safety: { ...prev.safety, voiceGuardianKeyword },
+                  }))
+                }
+                placeholder="Hasi Help"
+                placeholderTextColor={HasiColors.textMuted}
+                style={styles.input}
+              />
+
               <ToggleRow
                 icon={<ScanFace size={16} color={HasiColors.deepPurple} />}
                 label="Face / Chehre Recognition"
-                sub="Presence check & face-aware unlock"
+                sub="Enables Face/Biometric option on App Lock screen"
                 value={settings.advanced.safety.faceChehre}
                 onToggle={(val) =>
                   updateAdvancedSettings((prev) => ({
@@ -571,7 +669,7 @@ export const SettingsScreen: React.FC = () => {
               <ToggleRow
                 icon={<AlertTriangle size={16} color={HasiColors.error} />}
                 label="Emergency SOS"
-                sub="Quick alert to trusted contact"
+                sub="SMS/Call trusted contact with live GPS coordinates"
                 value={settings.advanced.safety.emergencySos}
                 onToggle={(val) =>
                   updateAdvancedSettings((prev) => ({
@@ -593,10 +691,24 @@ export const SettingsScreen: React.FC = () => {
                 keyboardType="phone-pad"
                 style={styles.input}
               />
+              {settings.advanced.safety.emergencySos && (
+                <>
+                  <PinkButton
+                    label="Trigger / Test Emergency SOS"
+                    variant="outline"
+                    onPress={handleTestSos}
+                    icon={<AlertTriangle size={15} color={HasiColors.hotPink} />}
+                  />
+                  {!!sosFeedback && (
+                    <Text style={styles.hintText}>{sosFeedback}</Text>
+                  )}
+                </>
+              )}
+
               <ToggleRow
                 icon={<Hand size={16} color={HasiColors.deepPurple} />}
                 label="Touch Guard"
-                sub="Prevent accidental pocket touches"
+                sub="Activates anti-accidental pocket touch shield"
                 value={settings.advanced.safety.touchGuard}
                 onToggle={(val) =>
                   updateAdvancedSettings((prev) => ({
@@ -607,8 +719,8 @@ export const SettingsScreen: React.FC = () => {
               />
               <ToggleRow
                 icon={<Smartphone size={16} color={HasiColors.deepPurple} />}
-                label="Screen Lock"
-                sub={`Auto-lock after ${settings.advanced.safety.screenLockTimeoutSec}s`}
+                label="Auto Screen Lock"
+                sub={`Automatically locks after ${settings.advanced.safety.screenLockTimeoutSec}s idle`}
                 value={settings.advanced.safety.screenLock}
                 onToggle={(val) =>
                   updateAdvancedSettings((prev) => ({
@@ -617,6 +729,30 @@ export const SettingsScreen: React.FC = () => {
                   }))
                 }
               />
+              <View style={styles.chipsRow}>
+                {LOCK_TIMEOUTS.map((sec) => {
+                  const active =
+                    settings.advanced.safety.screenLockTimeoutSec === sec;
+                  return (
+                    <Pressable
+                      key={sec}
+                      onPress={() =>
+                        updateAdvancedSettings((prev) => ({
+                          ...prev,
+                          safety: { ...prev.safety, screenLockTimeoutSec: sec },
+                        }))
+                      }
+                      style={[styles.chip, active && styles.chipActive]}
+                    >
+                      <Text
+                        style={[styles.chipText, active && { color: '#FFFFFF' }]}
+                      >
+                        {sec}s
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
 
               <PinkButton
                 label="Open App Permissions"
@@ -636,7 +772,7 @@ export const SettingsScreen: React.FC = () => {
               <Text style={styles.cardTitle}>App Lock & Privacy</Text>
             </View>
             <Text style={styles.hintText}>
-              Protect Hasi chats, journal entries, and documents with PIN, Fingerprint, or Voice Lock.
+              Protect Hasi chats, journal entries, and documents with PIN, Fingerprint, Face/Chehre, or Voice Lock.
             </Text>
 
             <ToggleRow
@@ -695,7 +831,7 @@ export const SettingsScreen: React.FC = () => {
             />
 
             <PinkButton
-              label="Preview Lock Screen Now"
+              label="Lock & Preview Screen Now"
               onPress={lockApp}
               icon={<Lock size={16} color="#FFFFFF" />}
             />
@@ -707,26 +843,63 @@ export const SettingsScreen: React.FC = () => {
           <GlassCard strong style={styles.card}>
             <View style={styles.cardHead}>
               <ShieldCheck size={19} color={HasiColors.hotPink} />
-              <Text style={styles.cardTitle}>App Permissions</Text>
+              <Text style={styles.cardTitle}>App Permissions (Live OS Sync)</Text>
             </View>
             <Text style={styles.hintText}>
-              Manage Hasi&apos;s access across device capabilities. Mic permission controls live Gemini 3.8 voice streaming.
+              Toggling ON requests real Android runtime permission. If you granted permissions in Android Settings, tap Sync below.
             </Text>
+
+            <View style={styles.btnRow}>
+              <PinkButton
+                label="Sync OS Permissions"
+                variant="soft"
+                onPress={async () => {
+                  await syncOsPermissions();
+                  setPermFeedback('Synced with Android system permissions.');
+                }}
+                icon={<RefreshCw size={14} color={HasiColors.deepPurple} />}
+                style={{ flex: 1 }}
+              />
+              <PinkButton
+                label="System Settings"
+                variant="outline"
+                onPress={openSystemAppSettings}
+                icon={<ExternalLink size={14} color={HasiColors.hotPink} />}
+              />
+            </View>
 
             {!!permFeedback && (
               <Text style={styles.permFeedback}>{permFeedback}</Text>
             )}
 
-            {PERMISSION_ROWS.map((item) => (
-              <ToggleRow
-                key={item.key}
-                icon={item.icon}
-                label={item.label}
-                sub={item.desc}
-                value={settings.permissions[item.key]}
-                onToggle={() => handlePermissionToggle(item.key)}
-              />
-            ))}
+            {PERMISSION_ROWS.map((item) => {
+              const osStatus = osPermissions[item.key];
+              const badgeColor =
+                osStatus === 'granted'
+                  ? HasiColors.success
+                  : osStatus === 'blocked'
+                  ? HasiColors.error
+                  : HasiColors.warning;
+              return (
+                <ToggleRow
+                  key={item.key}
+                  icon={item.icon}
+                  label={`${item.label}  (${
+                    osStatus === 'granted'
+                      ? 'OS: Granted'
+                      : osStatus === 'blocked'
+                      ? 'OS: Blocked'
+                      : osStatus === 'unavailable'
+                      ? 'Web'
+                      : 'OS: Not Granted'
+                  })`}
+                  sub={item.desc}
+                  labelColor={badgeColor}
+                  value={settings.permissions[item.key]}
+                  onToggle={() => handlePermissionToggle(item.key)}
+                />
+              );
+            })}
           </GlassCard>
         )}
       </ScrollView>
@@ -738,13 +911,21 @@ const ToggleRow: React.FC<{
   label: string;
   sub?: string;
   icon?: React.ReactNode;
+  labelColor?: string;
   value: boolean;
   onToggle: (val: boolean) => void;
-}> = ({ label, sub, icon, value, onToggle }) => (
+}> = ({ label, sub, icon, labelColor, value, onToggle }) => (
   <View style={styles.toggleRow}>
     {icon && <View style={styles.toggleIcon}>{icon}</View>}
     <View style={{ flex: 1 }}>
-      <Text style={styles.toggleLabel}>{label}</Text>
+      <Text
+        style={[
+          styles.toggleLabel,
+          labelColor ? { color: labelColor } : undefined,
+        ]}
+      >
+        {label}
+      </Text>
       {sub && <Text style={styles.toggleSub}>{sub}</Text>}
     </View>
     <Switch
@@ -910,6 +1091,9 @@ const styles = StyleSheet.create({
   permFeedback: {
     fontSize: 12,
     fontWeight: '700',
-    color: HasiColors.success,
+    color: HasiColors.deepPurple,
+    backgroundColor: 'rgba(255,255,255,0.75)',
+    padding: 8,
+    borderRadius: HasiRadii.sm,
   },
 });
