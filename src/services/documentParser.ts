@@ -1,4 +1,6 @@
+import * as mammoth from 'mammoth';
 import { UploadedDocument } from '../types/app';
+import { extractPdfTextFromBuffer } from './pdfExtractor';
 
 export interface ParsedDocumentResult {
   extractedText: string;
@@ -66,35 +68,12 @@ async function extractPdfText(
   arrayBuffer: ArrayBuffer
 ): Promise<ParsedDocumentResult> {
   try {
-    const pdfjs = await import('pdfjs-dist');
-    // Disable external worker requirement so PDF extraction works reliably offline & in Metro Web
-    if (pdfjs.GlobalWorkerOptions) {
-      pdfjs.GlobalWorkerOptions.workerSrc = '';
-    }
-    const loadingTask = pdfjs.getDocument({
-      data: new Uint8Array(arrayBuffer),
-      useWorkerFetch: false,
-      disableAutoFetch: true,
-    });
-    const pdf = await loadingTask.promise;
-    const pageTexts: string[] = [];
-
-    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
-      const page = await pdf.getPage(pageNum);
-      const content = await page.getTextContent();
-      const strings = content.items
-        .map((item) => ('str' in item ? item.str : ''))
-        .filter(Boolean);
-      pageTexts.push(`[Page ${pageNum}]\n${strings.join(' ')}`);
-    }
-
-    const combined = normalizeWhitespace(pageTexts.join('\n\n'));
+    const res = await extractPdfTextFromBuffer(arrayBuffer);
+    const cleaned = normalizeWhitespace(res.extractedText);
     return {
-      extractedText:
-        combined ||
-        'PDF loaded, but no selectable text was found (it may be a scanned image PDF).',
-      pageCount: pdf.numPages,
-      wordCount: countWords(combined),
+      extractedText: cleaned,
+      pageCount: res.pageCount,
+      wordCount: countWords(cleaned),
     };
   } catch (err) {
     const reason = err instanceof Error ? err.message : 'PDF parsing error';
@@ -106,7 +85,6 @@ async function extractDocxText(
   arrayBuffer: ArrayBuffer
 ): Promise<ParsedDocumentResult> {
   try {
-    const mammoth = await import('mammoth');
     const result = await mammoth.extractRawText({ arrayBuffer });
     const cleaned = normalizeWhitespace(result.value || '');
     return {
