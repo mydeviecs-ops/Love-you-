@@ -36,6 +36,12 @@
       "bundler": "metro",
       "output": "single",
       "favicon": ""
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "b9162458-15f7-4859-8220-b2d20e7afd3f"
+      }
+    },
+    "owner": "minarul199"
   }
 }
