@@ -30,6 +30,11 @@ import { GamesScreen } from './src/screens/GamesScreen';
 import { RulesScreen } from './src/screens/RulesScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { HasiColors } from './src/theme/theme';
+import {
+  hasEnrolledFaceNative,
+  openFaceScannerNative,
+  subscribeFaceEvents,
+} from './src/services/nativeHasiBridge';
 import { ActiveRoute } from './src/types/app';
 
 const USE_NATIVE_DRIVER = Platform.OS !== 'web';
@@ -66,6 +71,8 @@ const MainShell: React.FC = () => {
   const [chatUnlocked, setChatUnlocked] = useState(false);
   const [memoryUnlocked, setMemoryUnlocked] = useState(false);
   const [faceScanError, setFaceScanError] = useState('');
+  const [bossBadge, setBossBadge] = useState(false);
+  const pendingFaceTargetRef = useRef<'Chat' | 'Memory' | null>(null);
 
   useEffect(() => {
     if (activeRoute !== 'Chat') setChatUnlocked(false);
@@ -83,19 +90,49 @@ const MainShell: React.FC = () => {
     return () => sub.remove();
   }, []);
 
-  const unlockWithFaceScanner = useCallback(async (target: 'Chat' | 'Memory') => {
-    setFaceScanError('');
-    try {
-      const hasHw = await LocalAuthentication.hasHardwareAsync();
-      const enrolled = hasHw ? await LocalAuthentication.isEnrolledAsync() : false;
-      if (!hasHw || !enrolled) {
-        setFaceScanError(
-          'Biometric/Face lock is not set up on this device yet. Opening safely.'
-        );
+  useEffect(() => {
+    const unsub = subscribeFaceEvents((evt) => {
+      const target = pendingFaceTargetRef.current;
+      if (!target) return;
+      if (evt.action === 'verified' && evt.ok) {
         if (target === 'Chat') setChatUnlocked(true);
         else setMemoryUnlocked(true);
+        setFaceScanError('');
+        setBossBadge(true);
+        pendingFaceTargetRef.current = null;
+        setTimeout(() => setBossBadge(false), 2200);
+      } else if (evt.action === 'not_enrolled') {
+        setFaceScanError(
+          'No face captured yet! Go to Settings → Face Lock → Capture & Save Face.'
+        );
+        pendingFaceTargetRef.current = null;
+      } else if (evt.action === 'verify_cancelled' || evt.action === 'failed') {
+        setFaceScanError('Face not recognized or cancelled. Tap Scan Face to try again.');
+        pendingFaceTargetRef.current = null;
+      } else if (evt.action === 'permission_denied') {
+        setFaceScanError('Camera permission is required for Face Lock scanner.');
+        pendingFaceTargetRef.current = null;
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  const unlockWithFaceScanner = useCallback(async (target: 'Chat' | 'Memory') => {
+    setFaceScanError('');
+    pendingFaceTargetRef.current = target;
+    try {
+      const enrolled = await hasEnrolledFaceNative();
+      if (enrolled) {
+        const opened = await openFaceScannerNative('verify');
+        if (opened) return;
+      } else {
+        setFaceScanError(
+          'First capture your face in Settings → Face Lock → Capture & Save Face.'
+        );
+        pendingFaceTargetRef.current = null;
         return;
       }
+      // Fallback if native scanner unavailable (web / non-android)
       const res = await LocalAuthentication.authenticateAsync({
         promptMessage: `Scan Face to open ${target === 'Chat' ? 'Live Chat' : 'Memory Vault'}`,
         fallbackLabel: 'Use Device Lock',
@@ -105,13 +142,48 @@ const MainShell: React.FC = () => {
       if (res.success) {
         if (target === 'Chat') setChatUnlocked(true);
         else setMemoryUnlocked(true);
+        setBossBadge(true);
+        setTimeout(() => setBossBadge(false), 2200);
       } else {
         setFaceScanError('Face not recognized or cancelled. Please try again.');
       }
     } catch {
       setFaceScanError('Scanner error. Please try again.');
+    } finally {
+      if (pendingFaceTargetRef.current === target) {
+        // leave ref set while native scanner activity is open
+      }
     }
   }, []);
+
+  // Automatically open front-camera scanner the moment user enters locked Chat or Memory
+  useEffect(() => {
+    if (
+      activeRoute === 'Chat' &&
+      settings.advanced.safety.faceChehre &&
+      settings.advanced.safety.faceLockChat &&
+      !chatUnlocked &&
+      !pendingFaceTargetRef.current
+    ) {
+      unlockWithFaceScanner('Chat');
+    } else if (
+      activeRoute === 'Memory' &&
+      settings.advanced.safety.faceChehre &&
+      settings.advanced.safety.faceLockMemory &&
+      !memoryUnlocked &&
+      !pendingFaceTargetRef.current
+    ) {
+      unlockWithFaceScanner('Memory');
+    }
+  }, [
+    activeRoute,
+    chatUnlocked,
+    memoryUnlocked,
+    settings.advanced.safety.faceChehre,
+    settings.advanced.safety.faceLockChat,
+    settings.advanced.safety.faceLockMemory,
+    unlockWithFaceScanner,
+  ]);
 
   const renderFaceLockGate = (target: 'Chat' | 'Memory') => (
     <View style={{ flex: 1, justifyContent: 'center', padding: 22 }}>
@@ -121,8 +193,7 @@ const MainShell: React.FC = () => {
           {target === 'Chat' ? 'Chat is Face Locked' : 'Memory Vault is Face Locked'}
         </Text>
         <Text style={styles.overlaySub}>
-          Scan your face or verify device lock to access your private{' '}
-          {target === 'Chat' ? 'conversations' : 'memories'}.
+          Opening front camera scanner to verify your face...
         </Text>
         {!!faceScanError && (
           <Text style={[styles.overlaySub, { color: HasiColors.error }]}>
@@ -130,7 +201,7 @@ const MainShell: React.FC = () => {
           </Text>
         )}
         <PinkButton
-          label="Unlock with Face Scanner"
+          label="Scan Face Now"
           onPress={() => unlockWithFaceScanner(target)}
           icon={<ScanFace size={16} color="#FFFFFF" />}
         />
@@ -216,6 +287,30 @@ const MainShell: React.FC = () => {
       <LiquidEdgeLight />
       <StartupPermissionsModal />
       <ApkReadyBanner banner={apkBanner} onDismiss={() => setApkBanner(null)} />
+      {bossBadge && (
+        <View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            top: 64,
+            alignSelf: 'center',
+            backgroundColor: '#00C853',
+            paddingHorizontal: 26,
+            paddingVertical: 10,
+            borderRadius: 999,
+            elevation: 10,
+            shadowColor: '#00E676',
+            shadowOffset: { width: 0, height: 4 },
+            shadowOpacity: 0.45,
+            shadowRadius: 12,
+            zIndex: 999,
+          }}
+        >
+          <Text style={{ color: '#FFFFFF', fontSize: 22, fontWeight: '900' }}>
+            বস ✓
+          </Text>
+        </View>
+      )}
       {isLocked && <AppLockOverlay />}
 
       {/* Touch Guard Pocket Shield */}

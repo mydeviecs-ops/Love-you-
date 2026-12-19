@@ -482,6 +482,24 @@ const HASI_PHONE_TOOLS = [
         },
       },
       {
+        name: 'start_screen_share',
+        description:
+          'Starts live Android screen sharing so Hasi can see the user screen after asking Android permission (Allow / Start Now). Trigger when user says "share screen", "screen share on", "screen dikhao", "আমি তোমাকে আমার স্ক্রিন দেখাতে চাই", or "স্ক্রিন শেয়ার অন করো".',
+        parameters: {
+          type: 'OBJECT',
+          properties: {},
+        },
+      },
+      {
+        name: 'stop_screen_share',
+        description:
+          'Stops live Android screen sharing when user says "stop screen share", "screen share band karo", or "স্ক্রিন শেয়ার বন্ধ করো".',
+        parameters: {
+          type: 'OBJECT',
+          properties: {},
+        },
+      },
+      {
         name: 'schedule_reminder',
         description:
           'Schedules a real local phone notification reminder (requires Notifications permission).',

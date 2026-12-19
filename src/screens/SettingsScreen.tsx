@@ -61,7 +61,14 @@ import {
 } from '../services/geminiLiveService';
 import { audioStreamService } from '../services/audioStreamService';
 import { openSystemAppSettings } from '../services/permissionsService';
-import { speakHindiNative, speakWithLangNative } from '../services/nativeHasiBridge';
+import {
+  clearEnrolledFaceNative,
+  hasEnrolledFaceNative,
+  openFaceScannerNative,
+  speakHindiNative,
+  speakWithLangNative,
+  subscribeFaceEvents,
+} from '../services/nativeHasiBridge';
 import { HasiColors, HasiRadii } from '../theme/theme';
 import {
   AdvancedSettings,
@@ -302,29 +309,17 @@ export const SettingsScreen: React.FC = () => {
     }
   };
 
-  const handleScanFaceLock = async () => {
-    setFaceLockBusy(true);
-    setFaceLockFeedback('Opening Face / Biometric Scanner...');
-    try {
-      const hasHardware = await LocalAuthentication.hasHardwareAsync();
-      if (!hasHardware) {
-        setFaceLockFeedback('Biometric / Face hardware not available on this device.');
-        return;
+  useEffect(() => {
+    hasEnrolledFaceNative().then((enrolled) => {
+      if (enrolled && !settings.advanced.safety.faceEnrolled) {
+        updateAdvancedSettings((prev) => ({
+          ...prev,
+          safety: { ...prev.safety, faceEnrolled: true },
+        }));
       }
-      const isEnrolled = await LocalAuthentication.isEnrolledAsync();
-      if (!isEnrolled) {
-        setFaceLockFeedback(
-          'No Face or Fingerprint enrolled in Android Settings yet. Please set up Face Unlock in phone Settings first.'
-        );
-        return;
-      }
-      const res = await LocalAuthentication.authenticateAsync({
-        promptMessage: 'Scan Face to enable/verify Face Lock',
-        fallbackLabel: 'Use Device Lock',
-        cancelLabel: 'Cancel',
-        disableDeviceFallback: false,
-      });
-      if (res.success) {
+    });
+    const unsub = subscribeFaceEvents((evt) => {
+      if (evt.action === 'enrolled' && evt.ok) {
         updateAdvancedSettings((prev) => ({
           ...prev,
           safety: {
@@ -333,15 +328,42 @@ export const SettingsScreen: React.FC = () => {
             faceEnrolled: true,
           },
         }));
-        setFaceLockFeedback('Face verified & Face Lock enabled successfully!');
-      } else {
-        setFaceLockFeedback('Scan cancelled or not matched. Please try again.');
+        setFaceLockFeedback('বস Face captured & stored locally! Face Lock is now active.');
+        setFaceLockBusy(false);
+      } else if (evt.action === 'enroll_cancelled') {
+        setFaceLockFeedback('Face capture cancelled.');
+        setFaceLockBusy(false);
+      } else if (evt.action === 'permission_denied') {
+        setFaceLockFeedback('Camera permission is required to capture your face.');
+        setFaceLockBusy(false);
       }
-    } catch {
-      setFaceLockFeedback('Could not start scanner. Check device security settings.');
-    } finally {
+    });
+    return () => unsub();
+  }, [settings.advanced.safety.faceEnrolled, updateAdvancedSettings]);
+
+  const handleScanFaceLock = async () => {
+    setFaceLockBusy(true);
+    setFaceLockFeedback('Opening front camera face scanner...');
+    const ok = await openFaceScannerNative('enroll');
+    if (!ok) {
       setFaceLockBusy(false);
+      setFaceLockFeedback('Face scanner is available on Android device.');
     }
+  };
+
+  const handleClearFaceLock = async () => {
+    await clearEnrolledFaceNative();
+    updateAdvancedSettings((prev) => ({
+      ...prev,
+      safety: {
+        ...prev.safety,
+        faceEnrolled: false,
+        faceChehre: false,
+        faceLockChat: false,
+        faceLockMemory: false,
+      },
+    }));
+    setFaceLockFeedback('Saved face removed. You can capture a new face anytime.');
   };
 
   const [expandedSection, setExpandedSection] = useState<
@@ -1993,18 +2015,29 @@ export const SettingsScreen: React.FC = () => {
                 <Text style={styles.permFeedback}>{faceLockFeedback}</Text>
               )}
 
-              <PinkButton
-                label={
-                  faceLockBusy
-                    ? 'Scanning...'
-                    : settings.advanced.safety.faceEnrolled
-                    ? 'Verify Face Scanner Again'
-                    : 'Scan & Enable Face Lock'
-                }
-                onPress={handleScanFaceLock}
-                disabled={faceLockBusy}
-                icon={<ScanFace size={16} color="#FFFFFF" />}
-              />
+              <View style={styles.btnRow}>
+                <PinkButton
+                  label={
+                    faceLockBusy
+                      ? 'Opening Camera...'
+                      : settings.advanced.safety.faceEnrolled
+                      ? 'Re-Capture Face'
+                      : 'Capture & Save Face'
+                  }
+                  onPress={handleScanFaceLock}
+                  disabled={faceLockBusy}
+                  icon={<ScanFace size={16} color="#FFFFFF" />}
+                  style={{ flex: 1 }}
+                />
+                {Boolean(settings.advanced.safety.faceEnrolled) && (
+                  <PinkButton
+                    label="Reset"
+                    variant="outline"
+                    onPress={handleClearFaceLock}
+                    icon={<Trash2 size={15} color={HasiColors.hotPink} />}
+                  />
+                )}
+              </View>
             </GlassCard>
           </View>
         )}

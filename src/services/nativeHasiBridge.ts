@@ -60,6 +60,14 @@ interface HasiNativeModuleType {
   createRealPdf: (title: string, body: String, fileName: string) => Promise<{ path: string; sizeBytes: number }>;
   saveImageBase64ToGallery: (base64Data: string, fileName: string) => Promise<boolean>;
   installApkFile: (filePath: string) => Promise<'STARTED' | 'NEED_INSTALL_PERMISSION' | 'INVALID_FILE' | 'INVALID_APK'>;
+  startVoiceBackgroundService: () => Promise<boolean>;
+  stopVoiceBackgroundService: () => Promise<boolean>;
+  startScreenShare: () => Promise<boolean>;
+  stopScreenShare: () => Promise<boolean>;
+  isScreenSharing: () => Promise<boolean>;
+  openFaceScanner: (mode: 'enroll' | 'verify') => Promise<boolean>;
+  hasEnrolledFace: () => Promise<boolean>;
+  clearEnrolledFace: () => Promise<boolean>;
 }
 
 const nativeMod = (
@@ -601,3 +609,124 @@ export async function installNativeApkFile(
     return 'INVALID_APK';
   }
 }
+
+export async function startVoiceBackgroundServiceNative(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeMod?.startVoiceBackgroundService) return false;
+  try {
+    return await nativeMod.startVoiceBackgroundService();
+  } catch {
+    return false;
+  }
+}
+
+export async function stopVoiceBackgroundServiceNative(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeMod?.stopVoiceBackgroundService) return false;
+  try {
+    return await nativeMod.stopVoiceBackgroundService();
+  } catch {
+    return false;
+  }
+}
+
+export async function startScreenShareNative(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeMod?.startScreenShare) return false;
+  try {
+    return await nativeMod.startScreenShare();
+  } catch {
+    return false;
+  }
+}
+
+export async function stopScreenShareNative(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeMod?.stopScreenShare) return false;
+  try {
+    return await nativeMod.stopScreenShare();
+  } catch {
+    return false;
+  }
+}
+
+export async function isScreenSharingNative(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeMod?.isScreenSharing) return false;
+  try {
+    return await nativeMod.isScreenSharing();
+  } catch {
+    return false;
+  }
+}
+
+export async function openFaceScannerNative(
+  mode: 'enroll' | 'verify'
+): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeMod?.openFaceScanner) return false;
+  try {
+    return await nativeMod.openFaceScanner(mode);
+  } catch {
+    return false;
+  }
+}
+
+export async function hasEnrolledFaceNative(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeMod?.hasEnrolledFace) return false;
+  try {
+    return await nativeMod.hasEnrolledFace();
+  } catch {
+    return false;
+  }
+}
+
+export async function clearEnrolledFaceNative(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeMod?.clearEnrolledFace) return false;
+  try {
+    return await nativeMod.clearEnrolledFace();
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeScreenFrames(
+  cb: (frame: { base64: string; mimeType: 'image/jpeg' }) => void
+): () => void {
+  if (Platform.OS !== 'android' || !emitter) return () => {};
+  const sub = emitter.addListener('HasiScreenFrame', (evt) => {
+    const e = evt as unknown as Record<string, unknown>;
+    if (e && typeof e.base64 === 'string' && e.base64.length > 0) {
+      cb({ base64: e.base64, mimeType: 'image/jpeg' });
+    }
+  });
+  return () => sub.remove();
+}
+
+export function subscribeScreenShareStatus(
+  cb: (evt: { status: string; message?: string }) => void
+): () => void {
+  if (Platform.OS !== 'android' || !emitter) return () => {};
+  const sub = emitter.addListener('HasiScreenShareStatus', (evt) => {
+    const e = evt as unknown as Record<string, unknown>;
+    if (e && typeof e.status === 'string') {
+      cb({
+        status: e.status,
+        message: typeof e.message === 'string' ? e.message : undefined,
+      });
+    }
+  });
+  return () => sub.remove();
+}
+
+export function subscribeFaceEvents(
+  cb: (evt: { action: string; ok: boolean; label?: string }) => void
+): () => void {
+  if (Platform.OS !== 'android' || !emitter) return () => {};
+  const sub = emitter.addListener('HasiFaceEvent', (evt) => {
+    const e = evt as unknown as Record<string, unknown>;
+    if (e && typeof e.action === 'string') {
+      cb({
+        action: e.action,
+        ok: Boolean(e.ok),
+        label: typeof e.label === 'string' ? e.label : undefined,
+      });
+    }
+  });
+  return () => sub.remove();
+}
+

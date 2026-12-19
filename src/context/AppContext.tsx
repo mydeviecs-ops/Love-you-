@@ -90,9 +90,15 @@ import {
   shareMediaToSocialNative,
   speakWithLangNative,
   startNativeWakeWord,
+  startScreenShareNative,
+  startVoiceBackgroundServiceNative,
   stopNativeEmergencySiren,
   stopNativeWakeWord,
+  stopScreenShareNative,
+  stopVoiceBackgroundServiceNative,
   subscribeBatteryEvents,
+  subscribeScreenFrames,
+  subscribeScreenShareStatus,
   subscribeIncomingMessages,
   subscribeWakeWordDetected,
 } from '../services/nativeHasiBridge';
@@ -1343,6 +1349,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
               }
               break;
             }
+            case 'start_screen_share': {
+              const started = await startScreenShareNative();
+              result = {
+                ok: started,
+                message: started
+                  ? 'Android screen share permission dialog opened. Please tap Allow / Start Now so I can see your screen!'
+                  : 'Screen sharing is not available on this device.',
+              };
+              break;
+            }
+            case 'stop_screen_share': {
+              await stopScreenShareNative();
+              result = {
+                ok: true,
+                message: 'Screen sharing stopped.',
+              };
+              break;
+            }
             case 'schedule_reminder': {
               const res = await executeScheduleNotification(
                 String(call.args.title || 'Hasi Reminder'),
@@ -1513,6 +1537,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     if (settingsRef.current.advanced.behaviour.wakeEnabled) {
       enterStandbyIfWakeEnabled().catch(() => {});
     } else {
+      stopVoiceBackgroundServiceNative().catch(() => {});
+      stopScreenShareNative().catch(() => {});
       releaseNativeWakeLock().catch(() => {});
       setLiveStatus('idle');
     }
@@ -1771,6 +1797,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
       // Free the microphone if Porcupine wake word was holding it
       await stopNativeWakeWord();
+      await startVoiceBackgroundServiceNative();
       await acquireNativeWakeLock();
 
       sessionFromWakeRef.current = Boolean(opts?.fromWake);
@@ -2493,6 +2520,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       });
     });
     return () => unsub();
+  }, [appendMessage]);
+
+  useEffect(() => {
+    const unsubFrames = subscribeScreenFrames((frame) => {
+      try {
+        if (liveClientRef.current?.isConnected()) {
+          liveClientRef.current.sendImageFrame(frame.base64, frame.mimeType);
+        }
+      } catch {
+        // ignore dropped frame errors
+      }
+    });
+    const unsubStatus = subscribeScreenShareStatus((evt) => {
+      if (evt.status === 'started') {
+        appendMessage({
+          role: 'system',
+          text: '📺 Screen share started! Hasi can now see your screen.',
+        });
+        try {
+          if (liveClientRef.current?.isConnected()) {
+            liveClientRef.current.sendRealtimeText(
+              'Screen share is now ON. I can share my screen with you now—briefly confirm sweetly that you are watching.'
+            );
+          }
+        } catch {
+          // ignore
+        }
+      } else if (evt.status === 'denied') {
+        appendMessage({
+          role: 'system',
+          text: 'Screen share permission was cancelled.',
+        });
+      } else if (evt.status === 'stopped') {
+        appendMessage({
+          role: 'system',
+          text: 'Screen share stopped.',
+        });
+      }
+    });
+    return () => {
+      unsubFrames();
+      unsubStatus();
+    };
   }, [appendMessage]);
 
   useEffect(() => {

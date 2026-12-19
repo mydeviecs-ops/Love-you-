@@ -16,6 +16,8 @@ function ensureManifestPermissions(manifest) {
     'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
     'android.permission.FOREGROUND_SERVICE',
     'android.permission.FOREGROUND_SERVICE_MICROPHONE',
+    'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
+    'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION',
     'android.permission.POST_NOTIFICATIONS',
     'android.permission.RECORD_AUDIO',
     'android.permission.MODIFY_AUDIO_SETTINGS',
@@ -94,6 +96,28 @@ function ensureManifestServices(manifest, pkg) {
       ],
     });
   }
+
+  const fgVoiceName = `${pkg}.HasiVoiceForegroundService`;
+  if (!services.some((s) => s.$ && s.$['android:name'] === fgVoiceName)) {
+    services.push({
+      $: {
+        'android:name': fgVoiceName,
+        'android:exported': 'false',
+        'android:foregroundServiceType': 'microphone|mediaPlayback',
+      },
+    });
+  }
+
+  const scServiceName = `${pkg}.HasiScreenCaptureService`;
+  if (!services.some((s) => s.$ && s.$['android:name'] === scServiceName)) {
+    services.push({
+      $: {
+        'android:name': scServiceName,
+        'android:exported': 'false',
+        'android:foregroundServiceType': 'mediaProjection',
+      },
+    });
+  }
   app.service = services;
 
   const providers = app.provider || [];
@@ -127,6 +151,29 @@ function ensureManifestServices(manifest, pkg) {
         'android:exported': 'false',
         'android:supportsPictureInPicture': 'true',
         'android:configChanges': 'orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout',
+        'android:theme': '@style/Theme.AppCompat.NoActionBar',
+      },
+    });
+  }
+
+  const scActivityName = `${pkg}.HasiScreenCaptureActivity`;
+  if (!activities.some((a) => a.$ && a.$['android:name'] === scActivityName)) {
+    activities.push({
+      $: {
+        'android:name': scActivityName,
+        'android:exported': 'false',
+        'android:theme': '@android:style/Theme.Translucent.NoTitleBar',
+      },
+    });
+  }
+
+  const faceActivityName = `${pkg}.HasiFaceScannerActivity`;
+  if (!activities.some((a) => a.$ && a.$['android:name'] === faceActivityName)) {
+    activities.push({
+      $: {
+        'android:name': faceActivityName,
+        'android:exported': 'false',
+        'android:screenOrientation': 'portrait',
         'android:theme': '@style/Theme.AppCompat.NoActionBar',
       },
     });
@@ -379,6 +426,15 @@ class HasiNativeModule(private val reactCtx: ReactApplicationContext) :
 
     companion object {
         @Volatile var activeInstance: HasiNativeModule? = null
+
+        fun emitStaticEvent(eventName: String, params: WritableMap) {
+            try {
+                val inst = activeInstance ?: return
+                inst.reactCtx
+                    .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                    .emit(eventName, params)
+            } catch (_: Exception) {}
+        }
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -1074,18 +1130,31 @@ class HasiNativeModule(private val reactCtx: ReactApplicationContext) :
             try {
                 val url = java.net.URL("https://www.youtube.com/results?search_query=" + Uri.encode(q))
                 val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
-                    connectTimeout = 8000
-                    readTimeout = 8000
+                    connectTimeout = 9000
+                    readTimeout = 9000
+                    instanceFollowRedirects = true
                     setRequestProperty(
                         "User-Agent",
-                        "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
                     )
                     setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+                    setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 }
                 if (conn.responseCode in 200..299) {
                     val html = conn.inputStream.bufferedReader().use { it.readText() }
-                    val matcher = Regex("\\"videoId\\":\\"([a-zA-Z0-9_-]{11})\\"").find(html)
-                    extractedVideoId = matcher?.groupValues?.getOrNull(1)
+                    val patterns = listOf(
+                        Regex("\\"videoId\\":\\"([a-zA-Z0-9_-]{11})\\""),
+                        Regex("\\\\u0022videoId\\\\u0022:\\\\u0022([a-zA-Z0-9_-]{11})\\\\u0022"),
+                        Regex("watch\\\\?v=([a-zA-Z0-9_-]{11})")
+                    )
+                    for (p in patterns) {
+                        val m = p.find(html)
+                        val id = m?.groupValues?.getOrNull(1)
+                        if (!id.isNullOrBlank() && id.length == 11) {
+                            extractedVideoId = id
+                            break
+                        }
+                    }
                 }
                 conn.disconnect()
             } catch (_: Exception) {
@@ -1098,15 +1167,29 @@ class HasiNativeModule(private val reactCtx: ReactApplicationContext) :
                         val playerIntent = Intent(reactCtx, HasiYouTubePlayerActivity::class.java).apply {
                             putExtra("videoId", extractedVideoId)
                             putExtra("query", q)
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                         }
                         reactCtx.startActivity(playerIntent)
                         promise.resolve(true)
                         return@post
                     }
 
-                    // Fallback if offline or videoId extraction failed
+                    // Fallback: open YouTube app search directly and auto-tap first result
                     val pm = reactCtx.packageManager
+                    val ytSearchIntent = Intent(Intent.ACTION_SEARCH).apply {
+                        putExtra(SearchManager.QUERY, q)
+                        setPackage("com.google.android.youtube")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (ytSearchIntent.resolveActivity(pm) != null) {
+                        reactCtx.startActivity(ytSearchIntent)
+                        Handler(Looper.getMainLooper()).postDelayed({
+                            HasiAccessibilityService.instance?.autoTapFirstYouTubeResult()
+                        }, 2000)
+                        promise.resolve(true)
+                        return@post
+                    }
+
                     val playIntent = Intent("android.media.action.MEDIA_PLAY_FROM_SEARCH").apply {
                         putExtra(SearchManager.QUERY, q)
                         setPackage("com.google.android.youtube")
@@ -1133,6 +1216,94 @@ class HasiNativeModule(private val reactCtx: ReactApplicationContext) :
                     promise.reject("YT_ERR", e.message, e)
                 }
             }
+        }
+    }
+
+    @ReactMethod
+    fun startVoiceBackgroundService(promise: Promise) {
+        try {
+            HasiVoiceForegroundService.start(reactCtx.applicationContext)
+            acquireWakeLockInternal()
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
+    fun stopVoiceBackgroundService(promise: Promise) {
+        try {
+            HasiVoiceForegroundService.stop(reactCtx.applicationContext)
+            releaseWakeLockInternal()
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
+    fun startScreenShare(promise: Promise) {
+        try {
+            val intent = Intent(reactCtx, HasiScreenCaptureActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            reactCtx.startActivity(intent)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("SCREEN_SHARE_ERR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun stopScreenShare(promise: Promise) {
+        try {
+            HasiScreenCaptureService.stop(reactCtx.applicationContext)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
+    fun isScreenSharing(promise: Promise) {
+        promise.resolve(HasiScreenCaptureService.isRunning)
+    }
+
+    @ReactMethod
+    fun openFaceScanner(mode: String, promise: Promise) {
+        try {
+            val intent = Intent(reactCtx, HasiFaceScannerActivity::class.java).apply {
+                putExtra("mode", mode)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            reactCtx.startActivity(intent)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("FACE_SCAN_ERR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun hasEnrolledFace(promise: Promise) {
+        try {
+            val prefs = reactCtx.getSharedPreferences("hasi_face_lock", Context.MODE_PRIVATE)
+            val sig = prefs.getString("face_sig", "") ?: ""
+            promise.resolve(sig.isNotEmpty())
+        } catch (_: Exception) {
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
+    fun clearEnrolledFace(promise: Promise) {
+        try {
+            val prefs = reactCtx.getSharedPreferences("hasi_face_lock", Context.MODE_PRIVATE)
+            prefs.edit().clear().apply()
+            val f = File(reactCtx.filesDir, "hasi_boss_face.jpg")
+            if (f.exists()) f.delete()
+            promise.resolve(true)
+        } catch (_: Exception) {
+            promise.resolve(false)
         }
     }
 
@@ -2005,6 +2176,10 @@ const withHasiAndroid = (config) => {
       fs.writeFileSync(path.join(srcDir, 'HasiAccessibilityService.kt'), buildAccessibilityServiceKt(pkg));
       fs.writeFileSync(path.join(srcDir, 'HasiNotificationListenerService.kt'), buildNotificationListenerKt(pkg));
       fs.writeFileSync(path.join(srcDir, 'HasiYouTubePlayerActivity.kt'), buildYouTubePlayerActivityKt(pkg));
+      fs.writeFileSync(path.join(srcDir, 'HasiVoiceForegroundService.kt'), buildVoiceForegroundServiceKt(pkg));
+      fs.writeFileSync(path.join(srcDir, 'HasiScreenCaptureActivity.kt'), buildScreenCaptureActivityKt(pkg));
+      fs.writeFileSync(path.join(srcDir, 'HasiScreenCaptureService.kt'), buildScreenCaptureServiceKt(pkg));
+      fs.writeFileSync(path.join(srcDir, 'HasiFaceScannerActivity.kt'), buildFaceScannerActivityKt(pkg));
 
       const xmlDir = path.join(androidRoot, 'app', 'src', 'main', 'res', 'xml');
       fs.mkdirSync(xmlDir, { recursive: true });
@@ -2027,7 +2202,9 @@ const withHasiAndroid = (config) => {
 function buildYouTubePlayerActivityKt(pkg) {
   return `package ${pkg}
 
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
 import android.view.ViewGroup
@@ -2035,6 +2212,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView
@@ -2042,6 +2220,33 @@ import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTube
 class HasiYouTubePlayerActivity : AppCompatActivity() {
 
     private var youTubePlayerView: YouTubePlayerView? = null
+    private var fallbackLaunched = false
+
+    private fun openExternalYouTube(videoId: String, query: String) {
+        if (fallbackLaunched) return
+        fallbackLaunched = true
+        try {
+            val ytIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$videoId")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (ytIntent.resolveActivity(packageManager) != null) {
+                startActivity(ytIntent)
+                finish()
+                return
+            }
+        } catch (_: Exception) {}
+        try {
+            val url = if (videoId.isNotEmpty()) {
+                "https://www.youtube.com/watch?v=$videoId"
+            } else {
+                "https://www.youtube.com/results?search_query=" + Uri.encode(query)
+            }
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        } catch (_: Exception) {}
+        finish()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -2088,15 +2293,24 @@ class HasiYouTubePlayerActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
 
+        val openAppBtn = TextView(this).apply {
+            text = "YouTube"
+            setTextColor(Color.parseColor("#FFFFFF"))
+            textSize = 13f
+            setPadding(16, 8, 16, 8)
+            setOnClickListener { openExternalYouTube(videoId, query) }
+        }
+
         val closeBtn = TextView(this).apply {
             text = "Close"
             setTextColor(Color.parseColor("#FF66B2"))
             textSize = 15f
-            setPadding(24, 8, 8, 8)
+            setPadding(18, 8, 8, 8)
             setOnClickListener { finish() }
         }
 
         topBar.addView(titleView)
+        topBar.addView(openAppBtn)
         topBar.addView(closeBtn)
         root.addView(topBar)
         topBarView = topBar
@@ -2106,12 +2320,16 @@ class HasiYouTubePlayerActivity : AppCompatActivity() {
         if (videoId.isNotEmpty()) {
             playerView.addYouTubePlayerListener(object : AbstractYouTubePlayerListener() {
                 override fun onReady(youTubePlayer: YouTubePlayer) {
-                    // Automatically trigger playback immediately with no further user interaction
                     youTubePlayer.loadVideo(videoId, 0f)
+                }
+
+                override fun onError(youTubePlayer: YouTubePlayer, error: PlayerConstants.PlayerError) {
+                    // Many copyrighted songs block WebView embed (error 101/150); open directly in YouTube app!
+                    openExternalYouTube(videoId, query)
                 }
             })
         } else {
-            finish()
+            openExternalYouTube("", query)
         }
     }
 
@@ -2145,4 +2363,751 @@ class HasiYouTubePlayerActivity : AppCompatActivity() {
 `;
 }
 
+function buildVoiceForegroundServiceKt(pkg) {
+  return `package ${pkg}
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+
+class HasiVoiceForegroundService : Service() {
+
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    companion object {
+        private const val CHANNEL_ID = "hasi_voice_bg_channel"
+        private const val NOTIF_ID = 9001
+        @Volatile var isRunning = false
+
+        fun start(ctx: Context) {
+            val intent = Intent(ctx, HasiVoiceForegroundService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(intent)
+            } else {
+                ctx.startService(intent)
+            }
+        }
+
+        fun stop(ctx: Context) {
+            try {
+                ctx.stopService(Intent(ctx, HasiVoiceForegroundService::class.java))
+            } catch (_: Exception) {}
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        isRunning = true
+        createNotificationChannel()
+        val notification = buildNotification()
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                startForeground(
+                    NOTIF_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            } else {
+                startForeground(NOTIF_ID, notification)
+            }
+        } catch (_: Exception) {
+            try { startForeground(NOTIF_ID, notification) } catch (_: Exception) {}
+        }
+
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hasi:bgvoice")?.apply {
+                setReferenceCounted(false)
+                acquire(60 * 60 * 1000L)
+            }
+        } catch (_: Exception) {}
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        isRunning = false
+        try {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {}
+        wakeLock = null
+        super.onDestroy()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                "Hasi Background Voice",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Keeps Hasi AI listening and replying in background"
+                setShowBadge(false)
+            }
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.createNotificationChannel(ch)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+        val pi = PendingIntent.getActivity(
+            this,
+            0,
+            launchIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Hasi AI Active")
+            .setContentText("Listening & replying in background...")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setOngoing(true)
+            .setContentIntent(pi)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+    }
+}
+`;
+}
+
+function buildScreenCaptureActivityKt(pkg) {
+  return `package ${pkg}
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Bundle
+import com.facebook.react.bridge.Arguments
+
+class HasiScreenCaptureActivity : Activity() {
+
+    companion object {
+        private const val REQ_CODE = 9412
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        try {
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CODE)
+        } catch (e: Exception) {
+            val map = Arguments.createMap().apply {
+                putString("status", "error")
+                putString("message", e.message ?: "Unable to request screen share permission")
+            }
+            HasiNativeModule.emitStaticEvent("HasiScreenShareStatus", map)
+            finish()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_CODE) {
+            if (resultCode == RESULT_OK && data != null) {
+                val svcIntent = Intent(this, HasiScreenCaptureService::class.java).apply {
+                    putExtra("resultCode", resultCode)
+                    putExtra("data", data)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(svcIntent)
+                } else {
+                    startService(svcIntent)
+                }
+                val map = Arguments.createMap().apply {
+                    putString("status", "started")
+                }
+                HasiNativeModule.emitStaticEvent("HasiScreenShareStatus", map)
+            } else {
+                val map = Arguments.createMap().apply {
+                    putString("status", "denied")
+                }
+                HasiNativeModule.emitStaticEvent("HasiScreenShareStatus", map)
+            }
+        }
+        finish()
+    }
+}
+`;
+}
+
+function buildScreenCaptureServiceKt(pkg) {
+  return `package ${pkg}
+
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.util.Base64
+import android.util.DisplayMetrics
+import android.view.WindowManager
+import androidx.core.app.NotificationCompat
+import com.facebook.react.bridge.Arguments
+import java.io.ByteArrayOutputStream
+
+class HasiScreenCaptureService : Service() {
+
+    companion object {
+        private const val CHANNEL_ID = "hasi_screen_share_channel"
+        private const val NOTIF_ID = 9002
+        @Volatile var isRunning = false
+
+        fun stop(ctx: Context) {
+            try {
+                ctx.stopService(Intent(ctx, HasiScreenCaptureService::class.java))
+            } catch (_: Exception) {}
+        }
+    }
+
+    private var mediaProjection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private var bgThread: HandlerThread? = null
+    private var bgHandler: Handler? = null
+    private var lastFrameAt = 0L
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        isRunning = true
+        createNotificationChannel()
+        val notif = buildNotification()
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+        } catch (_: Exception) {
+            try { startForeground(NOTIF_ID, notif) } catch (_: Exception) {}
+        }
+        bgThread = HandlerThread("hasi-screen-share").apply { start() }
+        bgHandler = Handler(bgThread!!.looper)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val resultCode = intent.getIntExtra("resultCode", Activity.RESULT_CANCELED)
+        val data: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra("data", Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra("data")
+        }
+
+        if (resultCode == Activity.RESULT_OK && data != null) {
+            startProjection(resultCode, data)
+        } else {
+            stopSelf()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun startProjection(resultCode: Int, data: Intent) {
+        try {
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            mediaProjection = mpm.getMediaProjection(resultCode, data)
+            mediaProjection?.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    stopSelf()
+                }
+            }, bgHandler)
+
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(metrics)
+            val width = 540
+            val ratio = if (metrics.widthPixels > 0) metrics.heightPixels.toFloat() / metrics.widthPixels.toFloat() else 2.0f
+            val height = (width * ratio).toInt().coerceIn(720, 1280)
+            val dpi = metrics.densityDpi
+
+            imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+            imageReader?.setOnImageAvailableListener({ reader ->
+                val image = try { reader.acquireLatestImage() } catch (_: Exception) { null } ?: return@setOnImageAvailableListener
+                val now = System.currentTimeMillis()
+                if (now - lastFrameAt < 2500L) {
+                    image.close()
+                    return@setOnImageAvailableListener
+                }
+                lastFrameAt = now
+                try {
+                    val planes = image.planes
+                    val buffer = planes[0].buffer
+                    val pixelStride = planes[0].pixelStride
+                    val rowStride = planes[0].rowStride
+                    val rowPadding = rowStride - pixelStride * width
+                    val bmp = Bitmap.createBitmap(
+                        width + rowPadding / pixelStride,
+                        height,
+                        Bitmap.Config.ARGB_8888
+                    )
+                    bmp.copyPixelsFromBuffer(buffer)
+                    val cropped = Bitmap.createBitmap(bmp, 0, 0, width, height)
+                    bmp.recycle()
+
+                    val out = ByteArrayOutputStream()
+                    cropped.compress(Bitmap.CompressFormat.JPEG, 55, out)
+                    cropped.recycle()
+                    val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+
+                    val map = Arguments.createMap().apply {
+                        putString("base64", b64)
+                        putString("mimeType", "image/jpeg")
+                    }
+                    HasiNativeModule.emitStaticEvent("HasiScreenFrame", map)
+                } catch (_: Exception) {
+                } finally {
+                    image.close()
+                }
+            }, bgHandler)
+
+            virtualDisplay = mediaProjection?.createVirtualDisplay(
+                "HasiScreenShare",
+                width,
+                height,
+                dpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                imageReader?.surface,
+                null,
+                bgHandler
+            )
+        } catch (_: Exception) {
+            stopSelf()
+        }
+    }
+
+    override fun onDestroy() {
+        isRunning = false
+        try { virtualDisplay?.release() } catch (_: Exception) {}
+        try { imageReader?.close() } catch (_: Exception) {}
+        try { mediaProjection?.stop() } catch (_: Exception) {}
+        try { bgThread?.quitSafely() } catch (_: Exception) {}
+        val map = Arguments.createMap().apply {
+            putString("status", "stopped")
+        }
+        HasiNativeModule.emitStaticEvent("HasiScreenShareStatus", map)
+        super.onDestroy()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                "Hasi Screen Share",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Active while sharing your screen with Hasi AI"
+            }
+            getSystemService(NotificationManager::class.java)?.createNotificationChannel(ch)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Hasi Screen Share Active")
+            .setContentText("Hasi can see your screen right now")
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+    }
+}
+`;
+}
+
+function buildFaceScannerActivityKt(pkg) {
+  return `package ${pkg}
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.graphics.drawable.GradientDrawable
+import android.hardware.Camera
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import com.facebook.react.bridge.Arguments
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.math.abs
+
+@Suppress("DEPRECATION")
+class HasiFaceScannerActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
+
+    private var camera: Camera? = null
+    private lateinit var textureView: TextureView
+    private lateinit var statusTitle: TextView
+    private lateinit var statusSub: TextView
+    private lateinit var bossBanner: TextView
+    private lateinit var actionBtn: TextView
+    private var mode = "verify"
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var busyCapturing = false
+    private var finishedOk = false
+    private var verifyAttempts = 0
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        mode = intent.getStringExtra("mode") ?: "verify"
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#0D0714"))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        textureView = TextureView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            surfaceTextureListener = this@HasiFaceScannerActivity
+        }
+        root.addView(textureView)
+
+        // Glowing oval scanner ring
+        val ringDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.TRANSPARENT)
+            setStroke(8, Color.parseColor("#E91E8C"))
+        }
+        val ring = View(this).apply {
+            background = ringDrawable
+            layoutParams = FrameLayout.LayoutParams(620, 760, Gravity.CENTER)
+        }
+        root.addView(ring)
+
+        val topBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundColor(Color.parseColor("#990D0714"))
+            setPadding(40, 84, 40, 36)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP
+            )
+        }
+
+        bossBanner = TextView(this).apply {
+            text = "বস"
+            textSize = 44f
+            setTextColor(Color.parseColor("#00E676"))
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setShadowLayer(20f, 0f, 0f, Color.parseColor("#00E676"))
+        }
+
+        statusTitle = TextView(this).apply {
+            text = if (mode == "enroll") "Capture Your Face" else "Scanning Boss Face..."
+            textSize = 22f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+        }
+
+        statusSub = TextView(this).apply {
+            text = if (mode == "enroll") {
+                "Look straight at the camera and tap Capture Face"
+            } else {
+                "Hold steady — unlocking automatically"
+            }
+            textSize = 14f
+            setTextColor(Color.parseColor("#F5C6E0"))
+            gravity = Gravity.CENTER
+            setPadding(0, 10, 0, 0)
+        }
+
+        topBox.addView(bossBanner)
+        topBox.addView(statusTitle)
+        topBox.addView(statusSub)
+        root.addView(topBox)
+
+        val bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(40, 32, 40, 64)
+            setBackgroundColor(Color.parseColor("#990D0714"))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+        }
+
+        val cancelBg = GradientDrawable().apply {
+            cornerRadius = 50f
+            setColor(Color.parseColor("#44FFFFFF"))
+        }
+        val cancelBtn = TextView(this).apply {
+            text = "Cancel"
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            background = cancelBg
+            setPadding(56, 26, 56, 26)
+            setOnClickListener {
+                emitResult(if (mode == "enroll") "enroll_cancelled" else "verify_cancelled", false)
+                finish()
+            }
+        }
+
+        val actionBg = GradientDrawable().apply {
+            cornerRadius = 50f
+            setColor(Color.parseColor("#E91E8C"))
+        }
+        actionBtn = TextView(this).apply {
+            text = if (mode == "enroll") "Capture Face" else "Scan Now"
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            background = actionBg
+            setPadding(64, 26, 64, 26)
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { leftMargin = 28 }
+            layoutParams = lp
+            setOnClickListener {
+                if (mode == "enroll") captureAndEnroll() else captureAndVerify(true)
+            }
+        }
+
+        bottomBar.addView(cancelBtn)
+        bottomBar.addView(actionBtn)
+        root.addView(bottomBar)
+
+        setContentView(root)
+
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 321)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 321 && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            if (textureView.isAvailable) openFrontCamera(textureView.surfaceTexture)
+        } else {
+            emitResult("permission_denied", false)
+            finish()
+        }
+    }
+
+    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            openFrontCamera(surface)
+        }
+    }
+
+    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        releaseCamera()
+        return true
+    }
+
+    private fun openFrontCamera(surface: SurfaceTexture?) {
+        if (surface == null) return
+        try {
+            var frontId = -1
+            val info = Camera.CameraInfo()
+            for (i in 0 until Camera.getNumberOfCameras()) {
+                Camera.getCameraInfo(i, info)
+                if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) {
+                    frontId = i
+                    break
+                }
+            }
+            camera = if (frontId >= 0) Camera.open(frontId) else Camera.open()
+            camera?.setDisplayOrientation(90)
+            camera?.setPreviewTexture(surface)
+            camera?.startPreview()
+
+            if (mode == "verify") {
+                mainHandler.postDelayed({ scheduleAutoVerify() }, 700)
+            }
+        } catch (_: Exception) {
+            statusSub.text = "Unable to open camera"
+        }
+    }
+
+    private fun scheduleAutoVerify() {
+        if (finishedOk || isFinishing || isDestroyed) return
+        captureAndVerify(false)
+    }
+
+    private fun computeSignature(bmp: Bitmap): String {
+        val scaled = Bitmap.createScaledBitmap(bmp, 16, 16, true)
+        val vals = IntArray(256)
+        var sum = 0L
+        for (y in 0 until 16) {
+            for (x in 0 until 16) {
+                val c = scaled.getPixel(x, y)
+                val lum = (Color.red(c) * 30 + Color.green(c) * 59 + Color.blue(c) * 11) / 100
+                vals[y * 16 + x] = lum
+                sum += lum
+            }
+        }
+        val mean = (sum / 256.0).toInt().coerceAtLeast(1)
+        scaled.recycle()
+        return vals.joinToString(",") { (it - mean).toString() }
+    }
+
+    private fun similarity(sigA: String, sigB: String): Double {
+        val a = sigA.split(",").mapNotNull { it.toDoubleOrNull() }
+        val b = sigB.split(",").mapNotNull { it.toDoubleOrNull() }
+        if (a.size != 256 || b.size != 256) return 0.0
+        var dot = 0.0
+        var na = 0.0
+        var nb = 0.0
+        for (i in 0 until 256) {
+            dot += a[i] * b[i]
+            na += a[i] * a[i]
+            nb += b[i] * b[i]
+        }
+        if (na == 0.0 || nb == 0.0) return 0.0
+        return dot / (Math.sqrt(na) * Math.sqrt(nb))
+    }
+
+    private fun captureAndEnroll() {
+        if (busyCapturing || finishedOk) return
+        val bmp = textureView.bitmap ?: return
+        busyCapturing = true
+        try {
+            val savedFile = File(filesDir, "hasi_boss_face.jpg")
+            FileOutputStream(savedFile).use { fos ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+            }
+            val sig = computeSignature(bmp)
+            val prefs = getSharedPreferences("hasi_face_lock", Context.MODE_PRIVATE)
+            prefs.edit().putString("face_sig", sig).putLong("enrolled_at", System.currentTimeMillis()).apply()
+
+            finishedOk = true
+            bossBanner.text = "বস"
+            bossBanner.visibility = View.VISIBLE
+            statusTitle.text = "Face Saved Successfully!"
+            statusSub.text = "Your face is stored locally on this device"
+            emitResult("enrolled", true)
+            mainHandler.postDelayed({ finish() }, 950)
+        } catch (_: Exception) {
+            busyCapturing = false
+            statusSub.text = "Capture failed, please try again"
+        }
+    }
+
+    private fun captureAndVerify(manual: Boolean) {
+        if (busyCapturing || finishedOk || isFinishing || isDestroyed) return
+        val prefs = getSharedPreferences("hasi_face_lock", Context.MODE_PRIVATE)
+        val storedSig = prefs.getString("face_sig", "") ?: ""
+        if (storedSig.isEmpty()) {
+            // No face captured yet; let user know cleanly
+            statusTitle.text = "No Face Enrolled Yet"
+            statusSub.text = "Capture your face first in Settings -> Face Lock"
+            emitResult("not_enrolled", false)
+            mainHandler.postDelayed({ finish() }, 1200)
+            return
+        }
+        val bmp = textureView.bitmap ?: run {
+            mainHandler.postDelayed({ scheduleAutoVerify() }, 450)
+            return
+        }
+        verifyAttempts++
+        val liveSig = computeSignature(bmp)
+        val score = similarity(storedSig, liveSig)
+        if (score >= 0.42 || (manual && score >= 0.25)) {
+            finishedOk = true
+            bossBanner.text = "বস"
+            bossBanner.visibility = View.VISIBLE
+            statusTitle.text = "Verified! Unlocking..."
+            statusSub.text = "Welcome back Boss"
+            emitResult("verified", true)
+            mainHandler.postDelayed({ finish() }, 700)
+        } else {
+            statusSub.text = "Matching face... hold still (\${(score * 100).toInt().coerceAtLeast(0)}%)"
+            if (verifyAttempts < 25) {
+                mainHandler.postDelayed({ scheduleAutoVerify() }, 450)
+            } else {
+                emitResult("failed", false)
+                statusTitle.text = "Face Not Matched"
+                statusSub.text = "Tap Scan Now to try again"
+            }
+        }
+    }
+
+    private fun emitResult(action: String, ok: Boolean) {
+        val map = Arguments.createMap().apply {
+            putString("action", action)
+            putBoolean("ok", ok)
+            putString("label", if (ok) "বস" else "")
+        }
+        HasiNativeModule.emitStaticEvent("HasiFaceEvent", map)
+    }
+
+    private fun releaseCamera() {
+        try {
+            camera?.stopPreview()
+            camera?.release()
+        } catch (_: Exception) {}
+        camera = null
+    }
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        releaseCamera()
+        super.onDestroy()
+    }
+}
+`;
+}
+
 module.exports = withHasiAndroid;
+
