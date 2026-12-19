@@ -1,9 +1,21 @@
 import { Platform } from 'react-native';
+import {
+  isNativeHasiAvailable,
+  startNativePcmMic,
+  stopNativePcmMic,
+  subscribeNativePcmChunk,
+} from './nativeHasiBridge';
 
 export interface AudioCaptureCallbacks {
   onPcmChunk: (base64Pcm16k: string) => void;
   onVolumeLevel?: (level01: number) => void;
+  onSpeechActivity?: () => void;
   onError?: (message: string) => void;
+}
+
+export interface ForegroundNotificationCallbacks {
+  onMuteToggle?: () => void;
+  onStop?: () => void;
 }
 
 type NativeAudioApiModule = typeof import('react-native-audio-api');
@@ -11,7 +23,7 @@ type NativeAudioApiModule = typeof import('react-native-audio-api');
 /**
  * Cross-platform real-time 16 kHz mono 16-bit PCM microphone capture
  * and 24 kHz mono 16-bit PCM voice playback for Gemini 3.8 Live.
- * - On Android / iOS: powered by `react-native-audio-api` (AudioRecorder + AudioBufferQueueSourceNode).
+ * - On Android / iOS: powered by `react-native-audio-api` (AudioRecorder + AudioBufferQueueSourceNode + RecordingNotificationManager).
  * - On Web: powered by browser Web Audio API.
  */
 class AudioStreamService {
@@ -30,8 +42,18 @@ class AudioStreamService {
   private nativePlaybackCtx: InstanceType<NativeAudioApiModule['AudioContext']> | null = null;
   private nativeQueueNode: InstanceType<NativeAudioApiModule['AudioBufferQueueSourceNode']> | null = null;
   private nativeQueueStarted = false;
+  private nativeEnqueueChain: Promise<void> = Promise.resolve();
+  private playbackGeneration = 0;
+  private nativePcmUnsub: (() => void) | null = null;
+  private notifSubscriptions: Array<{ remove: () => void }> = [];
+  private notifActive = false;
 
   private capturing = false;
+  private echoGuard = true;
+  private muted = false;
+  private speaking = false;
+  private speakingUntil = 0;
+  private playbackEndsAtMs = 0;
 
   private getNativeApi(): NativeAudioApiModule | null {
     if (Platform.OS === 'web') return null;
@@ -41,6 +63,40 @@ class AudioStreamService {
       this.nativeMod = require('react-native-audio-api') as NativeAudioApiModule;
     }
     return this.nativeMod;
+  }
+
+  public setEchoGuard(enabled: boolean): void {
+    this.echoGuard = enabled;
+  }
+
+  public setMuted(muted: boolean): void {
+    this.muted = muted;
+  }
+
+  public setSpeakingState(isSpeaking: boolean): void {
+    if (this.speaking && !isSpeaking) {
+      this.speakingUntil = Date.now() + 900;
+    }
+    if (isSpeaking) {
+      this.speakingUntil = 0;
+    }
+    this.speaking = isSpeaking;
+  }
+
+  public getRemainingPlaybackMs(): number {
+    return Math.max(0, this.playbackEndsAtMs - Date.now());
+  }
+
+  private shouldSuppressUpload(): boolean {
+    if (this.muted) return true;
+    const now = Date.now();
+    if (
+      this.echoGuard &&
+      (this.speaking || now < this.speakingUntil || now < this.playbackEndsAtMs + 650)
+    ) {
+      return true;
+    }
+    return false;
   }
 
   public isSupported(): boolean {
@@ -60,6 +116,69 @@ class AudioStreamService {
 
   public isCapturing(): boolean {
     return this.capturing;
+  }
+
+  public async showForegroundNotification(
+    contentText: string,
+    muted: boolean,
+    callbacks?: ForegroundNotificationCallbacks
+  ): Promise<void> {
+    if (Platform.OS !== 'android') return;
+    const api = this.getNativeApi();
+    const mgr = api?.RecordingNotificationManager;
+    if (!mgr) return;
+
+    try {
+      if (this.notifSubscriptions.length === 0 && callbacks) {
+        const subPause = mgr.addEventListener('recordingNotificationPause', () => {
+          callbacks.onMuteToggle?.();
+        });
+        const subResume = mgr.addEventListener('recordingNotificationResume', () => {
+          callbacks.onMuteToggle?.();
+        });
+        const subStop = mgr.addEventListener('recordingNotificationStop', () => {
+          callbacks.onStop?.();
+        });
+        if (subPause) this.notifSubscriptions.push(subPause);
+        if (subResume) this.notifSubscriptions.push(subResume);
+        if (subStop) this.notifSubscriptions.push(subStop);
+      }
+
+      await mgr.show({
+        title: 'Hasi',
+        contentText,
+        paused: muted,
+        showStopAction: true,
+        dismissible: false,
+        pauseActionTitle: 'Mute',
+        resumeActionTitle: 'Unmute',
+        stopActionTitle: 'Stop',
+      });
+      this.notifActive = true;
+    } catch {
+      // ignore if notification permission not yet granted
+    }
+  }
+
+  public async hideForegroundNotification(): Promise<void> {
+    if (Platform.OS !== 'android' || !this.notifActive) return;
+    const api = this.getNativeApi();
+    const mgr = api?.RecordingNotificationManager;
+    try {
+      await mgr?.hide();
+    } catch {
+      // ignore
+    } finally {
+      this.notifActive = false;
+      for (const s of this.notifSubscriptions) {
+        try {
+          s.remove();
+        } catch {
+          // ignore
+        }
+      }
+      this.notifSubscriptions = [];
+    }
   }
 
   public async startCapture(callbacks: AudioCaptureCallbacks): Promise<void> {
@@ -84,11 +203,6 @@ class AudioStreamService {
     }
 
     try {
-      api.AudioManager.setSystemOptions({
-        ios: { category: 'playAndRecord', mode: 'voiceChat' },
-        android: { mode: 'inCommunication', communicationDevice: 'speaker' },
-      });
-
       const permStatus = await api.AudioManager.requestRecordingPermissions();
       if (permStatus !== 'Granted') {
         const msg =
@@ -97,10 +211,40 @@ class AudioStreamService {
         throw new Error(msg);
       }
 
+      if (Platform.OS === 'android' && isNativeHasiAvailable()) {
+        if (this.nativePcmUnsub) {
+          this.nativePcmUnsub();
+          this.nativePcmUnsub = null;
+        }
+        this.nativePcmUnsub = subscribeNativePcmChunk(({ base64, level }) => {
+          if (!this.capturing) return;
+          callbacks.onVolumeLevel?.(this.muted ? 0 : level);
+          if (this.shouldSuppressUpload()) return;
+          if (level > 0.06) {
+            callbacks.onSpeechActivity?.();
+          }
+          callbacks.onPcmChunk(base64);
+        });
+        const started = await startNativePcmMic();
+        if (started) {
+          this.capturing = true;
+          return;
+        }
+        if (this.nativePcmUnsub) {
+          this.nativePcmUnsub();
+          this.nativePcmUnsub = null;
+        }
+      }
+
+      api.AudioManager.setSystemOptions({
+        ios: { category: 'playAndRecord', mode: 'voiceChat' },
+      });
+      api.AudioManager.observeAudioInterruptions('gainTransient');
+
       await api.AudioManager.setAudioSessionActivity(true);
 
       const recorder = new api.AudioRecorder({
-        androidInputPreset: 'voiceCommunication',
+        androidInputPreset: 'voiceRecognition',
         iosVoiceProcessing: true,
       });
       this.nativeRecorder = recorder;
@@ -113,7 +257,7 @@ class AudioStreamService {
       const readyRes = recorder.onAudioReady(
         {
           sampleRate: 16000,
-          bufferLength: 1600,
+          bufferLength: 1280,
           channelCount: 1,
         },
         (event) => {
@@ -126,7 +270,13 @@ class AudioStreamService {
             sumSq += samples[i] * samples[i];
           }
           const rms = Math.sqrt(sumSq / samples.length);
-          callbacks.onVolumeLevel?.(Math.min(1, rms * 5.5));
+          const level = Math.min(1, rms * 5.5);
+          callbacks.onVolumeLevel?.(this.muted ? 0 : level);
+
+          if (this.shouldSuppressUpload()) return;
+          if (level > 0.06) {
+            callbacks.onSpeechActivity?.();
+          }
 
           const actualRate = event.buffer.sampleRate || 16000;
           const resampled =
@@ -211,7 +361,13 @@ class AudioStreamService {
           sumSq += inputData[i] * inputData[i];
         }
         const rms = Math.sqrt(sumSq / inputData.length);
-        callbacks.onVolumeLevel?.(Math.min(1, rms * 5));
+        const level = Math.min(1, rms * 5);
+        callbacks.onVolumeLevel?.(this.muted ? 0 : level);
+
+        if (this.shouldSuppressUpload()) return;
+        if (level > 0.06) {
+          callbacks.onSpeechActivity?.();
+        }
 
         const downsampled = downsampleFloat32(inputData, inputRate, 16000);
         const pcmInt16 = float32ToInt16(downsampled);
@@ -240,6 +396,12 @@ class AudioStreamService {
   public stopCapture(): void {
     this.capturing = false;
 
+    if (this.nativePcmUnsub) {
+      this.nativePcmUnsub();
+      this.nativePcmUnsub = null;
+    }
+    stopNativePcmMic().catch(() => {});
+
     if (this.nativeRecorder) {
       try {
         this.nativeRecorder.clearOnAudioReady();
@@ -251,6 +413,11 @@ class AudioStreamService {
         // ignore native cleanup issues
       }
       this.nativeRecorder = null;
+      try {
+        this.getNativeApi()?.AudioManager.setAudioSessionActivity(false).catch(() => {});
+      } catch {
+        // ignore
+      }
     }
 
     if (this.webProcessor) {
@@ -289,11 +456,24 @@ class AudioStreamService {
     base64Pcm: string,
     onOutputVolume?: (level01: number) => void
   ): void {
+    const approxBytes = Math.floor((base64Pcm.length * 3) / 4);
+    const sampleCount = Math.floor(approxBytes / 2);
+    const durationMs = (sampleCount / 24000) * 1000;
+    this.playbackEndsAtMs = Math.max(Date.now(), this.playbackEndsAtMs) + durationMs;
+
     if (Platform.OS === 'web') {
       this.enqueueWebPcm24k(base64Pcm, onOutputVolume);
       return;
     }
-    this.enqueueNativePcm24k(base64Pcm, onOutputVolume).catch(() => {});
+    const gen = this.playbackGeneration;
+    this.nativeEnqueueChain = this.nativeEnqueueChain
+      .then(() => {
+        if (gen !== this.playbackGeneration) return;
+        return this.enqueueNativePcm24k(base64Pcm, onOutputVolume);
+      })
+      .catch((err) => {
+        console.warn('[HasiAudio] playback error:', err);
+      });
   }
 
   private async enqueueNativePcm24k(
@@ -306,7 +486,7 @@ class AudioStreamService {
     if (!this.nativePlaybackCtx || this.nativePlaybackCtx.state === 'closed') {
       this.nativePlaybackCtx = new api.AudioContext({
         sampleRate: 24000,
-        androidOutputProfile: 'voiceCommunication',
+        androidOutputProfile: 'media',
       });
       this.nativeQueueNode = null;
       this.nativeQueueStarted = false;
@@ -317,7 +497,17 @@ class AudioStreamService {
       await ctx.resume();
     }
 
-    if (!this.nativeQueueNode) {
+    const queueEnded = Boolean(
+      (this.nativeQueueNode as unknown as { hasEnded?: boolean } | null)?.hasEnded
+    );
+    if (!this.nativeQueueNode || queueEnded) {
+      if (this.nativeQueueNode) {
+        try {
+          this.nativeQueueNode.disconnect();
+        } catch {
+          // ignore
+        }
+      }
       const queue = ctx.createBufferQueueSource();
       queue.connect(ctx.destination);
       this.nativeQueueNode = queue;
@@ -403,6 +593,12 @@ class AudioStreamService {
    * Immediately flushes queued output audio on barge-in (`serverContent.interrupted`).
    */
   public interruptPlayback(): void {
+    this.playbackGeneration += 1;
+    this.nativeEnqueueChain = Promise.resolve();
+    this.playbackEndsAtMs = 0;
+    this.speaking = false;
+    this.speakingUntil = 0;
+
     if (this.nativeQueueNode) {
       try {
         this.nativeQueueNode.clearBuffers();
@@ -429,6 +625,7 @@ class AudioStreamService {
   public dispose(): void {
     this.stopCapture();
     this.interruptPlayback();
+    this.hideForegroundNotification().catch(() => {});
     if (this.nativeQueueNode) {
       try {
         this.nativeQueueNode.stop();

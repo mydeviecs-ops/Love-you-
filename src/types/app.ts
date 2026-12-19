@@ -26,9 +26,37 @@ export type MoodType = 'Happy' | 'Calm' | 'Focused' | 'Sleepy' | 'Excited';
 
 export type ThemePreset = 'pastelPink' | 'lavenderDream' | 'peachBlossom';
 
-export type GeminiVoiceName = 'Kore' | 'Aoede' | 'Puck' | 'Charon' | 'Zephyr';
+export type GeminiVoiceName =
+  | 'Aoede'
+  | 'Kore'
+  | 'Leda'
+  | 'Zephyr'
+  | 'Autonoe'
+  | 'Puck'
+  | 'Charon'
+  | 'Fenrir'
+  | 'Orus'
+  | 'Enceladus';
+
+export type LiveStatus =
+  | 'idle'
+  | 'standby'
+  | 'connecting'
+  | 'listening'
+  | 'thinking'
+  | 'speaking'
+  | 'error';
+
+export type LanguageStyle =
+  | 'Auto'
+  | 'Bengali'
+  | 'English'
+  | 'Hinglish'
+  | 'Friendly Bilingual';
 
 export type ApiKeyStatus = 'unconfigured' | 'validating' | 'valid' | 'invalid';
+
+export type CharacterRole = 'girlfriend' | 'friend' | 'assistant';
 
 export interface PersonalSettings {
   name: string;
@@ -36,6 +64,7 @@ export interface PersonalSettings {
   phone: string;
   musicApp: string;
   favoriteSong: string;
+  favoriteSongLink: string;
   geminiApiKey: string;
 }
 
@@ -48,19 +77,50 @@ export interface AdvancedSettings {
     fontSize: 'Compact' | 'Standard' | 'Large';
   };
   behaviour: {
+    characterRole: CharacterRole;
     voiceName: GeminiVoiceName;
     autoListenOnOrb: boolean;
     proactiveGreetings: boolean;
-    languageStyle: 'English' | 'Hinglish' | 'Friendly Bilingual';
+    languageStyle: LanguageStyle;
+    personality: string;
+    echoGuard: boolean;
+    wakeEnabled: boolean;
+    inactivityMin: number;
+    picovoiceAccessKey: string;
   };
   typing: {
     autoSendOnEnter: boolean;
     showLiveCaptions: boolean;
     typingFeedback: boolean;
   };
+  features: {
+    callAnnouncerSpeaker: boolean;
+    drivingMode: boolean;
+    memorySocialAnimation: boolean;
+    batteryChargerAnnouncer: boolean;
+    agenticSkills: boolean;
+    whatsappAutoReply: boolean;
+    whatsappAutoReplyText: string;
+    connectedAccounts: {
+      google: boolean;
+      whatsapp: boolean;
+      facebook: boolean;
+      instagram: boolean;
+      spotify: boolean;
+    };
+  };
   safety: {
     voiceGuardian: boolean;
     voiceGuardianKeyword: string;
+    voiceGuardianSensitivity?: number;
+    enrolledVoiceProfile?: {
+      pitchHz: number;
+      avgZcr: number;
+      rmsMean: number;
+      completedSteps: number;
+      accuracyPercent?: number;
+      enrolledAt: string;
+    } | null;
     faceChehre: boolean;
     emergencySos: boolean;
     emergencySosNumber: string;

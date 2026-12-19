@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Brain, Home, MessageCircle, Mic, ScanLine } from 'lucide-react-native';
 import { useApp } from '../context/AppContext';
+import { triggerHapticTap } from '../services/phoneControlService';
 import { HasiColors, HasiRadii, HasiShadows, HasiTypography } from '../theme/theme';
 import { BottomTabRoute } from '../types/app';
 
@@ -18,7 +19,33 @@ const TABS: Array<{
 ];
 
 export const BottomNav: React.FC = () => {
-  const { activeRoute, setActiveRoute, isMicStreaming } = useApp();
+  const {
+    activeRoute,
+    setActiveRoute,
+    isMicStreaming,
+    liveStatus,
+    handleHeartPress,
+    settings,
+    recordUserActivity,
+  } = useApp();
+
+  const isOrbLive =
+    isMicStreaming ||
+    liveStatus === 'connecting' ||
+    liveStatus === 'listening' ||
+    liveStatus === 'thinking' ||
+    liveStatus === 'speaking';
+
+  const navigate = (route: BottomTabRoute) => {
+    recordUserActivity();
+    triggerHapticTap(settings.advanced.typing.typingFeedback);
+    if (route === 'Orb') {
+      // Turn on/off mic directly on the current page (especially Home) without opening Orb page
+      handleHeartPress();
+      return;
+    }
+    setActiveRoute(route);
+  };
 
   const renderIcon = (route: BottomTabRoute, active: boolean) => {
     const color = active ? HasiColors.hotPink : HasiColors.textMuted;
@@ -47,7 +74,7 @@ export const BottomNav: React.FC = () => {
             return (
               <Pressable
                 key={tab.route}
-                onPress={() => setActiveRoute('Orb')}
+                onPress={() => navigate('Orb')}
                 style={({ pressed }) => [
                   styles.orbSlot,
                   pressed && { transform: [{ scale: 0.94 }] },
@@ -55,7 +82,7 @@ export const BottomNav: React.FC = () => {
               >
                 <LinearGradient
                   colors={
-                    isMicStreaming
+                    isOrbLive
                       ? ['#FF2E93', '#A855F7']
                       : [HasiColors.hotPinkSoft, HasiColors.hotPink]
                   }
@@ -64,7 +91,7 @@ export const BottomNav: React.FC = () => {
                   style={[
                     styles.orbButton,
                     HasiShadows.glow,
-                    active && styles.orbActiveRing,
+                    isOrbLive && styles.orbActiveRing,
                   ]}
                 >
                   {renderIcon('Orb', active)}
@@ -72,11 +99,15 @@ export const BottomNav: React.FC = () => {
                 <Text
                   style={[
                     styles.label,
-                    active && styles.labelActive,
+                    isOrbLive && styles.labelActive,
                     { marginTop: 2 },
                   ]}
                 >
-                  Orb
+                  {liveStatus === 'speaking'
+                    ? 'Speaking'
+                    : isOrbLive
+                    ? 'Listening'
+                    : 'Orb'}
                 </Text>
               </Pressable>
             );
@@ -85,7 +116,7 @@ export const BottomNav: React.FC = () => {
           return (
             <Pressable
               key={tab.route}
-              onPress={() => setActiveRoute(tab.route)}
+              onPress={() => navigate(tab.route)}
               style={({ pressed }) => [
                 styles.tabItem,
                 active && styles.tabItemActive,

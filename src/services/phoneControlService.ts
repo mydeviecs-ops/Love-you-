@@ -270,7 +270,19 @@ export async function executePlayMusic(
     };
   }
   const appLower = musicApp.toLowerCase();
-  const encoded = encodeURIComponent(query.trim() || 'lofi pastel chill');
+  const cleanQuery = query.trim() || 'lofi pastel chill';
+  if (appLower.includes('youtube') && !appLower.includes('yt music')) {
+    const { playYouTubeSongNative } = await import('./nativeHasiBridge');
+    const played = await playYouTubeSongNative(cleanQuery);
+    if (played) {
+      return {
+        ok: true,
+        message: `Playing "${cleanQuery}" directly on YouTube.`,
+      };
+    }
+  }
+
+  const encoded = encodeURIComponent(cleanQuery);
   let url = `https://open.spotify.com/search/${encoded}`;
   if (appLower.includes('youtube')) {
     url = `https://music.youtube.com/search?q=${encoded}`;

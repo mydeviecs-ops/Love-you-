@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Gamepad2, RotateCcw, Sparkles, Trophy } from 'lucide-react-native';
 import { useApp } from '../context/AppContext';
@@ -194,6 +194,9 @@ export const GamesScreen: React.FC = () => {
         />
       </GlassCard>
 
+      {/* Built-in Pink Reflex Tap Game */}
+      <PinkReflexGame />
+
       {/* Live AI Word & Trivia Challenge */}
       <GlassCard style={styles.card}>
         <Text style={styles.title}>Live Trivia & Riddle with Hasi</Text>
@@ -216,6 +219,73 @@ export const GamesScreen: React.FC = () => {
         />
       </GlassCard>
     </ScrollView>
+  );
+};
+
+const PinkReflexGame: React.FC = () => {
+  const [score, setScore] = useState(0);
+  const [best, setBest] = useState(0);
+  const [activeIdx, setActiveIdx] = useState(() => Math.floor(Math.random() * 6));
+  const [playing, setPlaying] = useState(false);
+
+  useEffect(() => {
+    if (!playing) return;
+    const t = setInterval(() => {
+      setActiveIdx(Math.floor(Math.random() * 6));
+    }, 950);
+    return () => clearInterval(t);
+  }, [playing]);
+
+  const tapCell = (i: number) => {
+    if (!playing) return;
+    if (i === activeIdx) {
+      setScore((s) => {
+        const n = s + 1;
+        setBest((b) => Math.max(b, n));
+        return n;
+      });
+      setActiveIdx(Math.floor(Math.random() * 6));
+    } else {
+      setScore(0);
+      setPlaying(false);
+    }
+  };
+
+  return (
+    <GlassCard strong style={styles.card}>
+      <View style={styles.headerRow}>
+        <Text style={styles.title}>Pink Heart Reflex (In-App)</Text>
+        <Text style={styles.scoreText}>
+          Score: {score} • Best: {best}
+        </Text>
+      </View>
+      <View style={styles.memGrid}>
+        {[0, 1, 2, 3, 4, 5].map((i) => {
+          const hit = playing && i === activeIdx;
+          return (
+            <Pressable
+              key={i}
+              onPress={() => tapCell(i)}
+              style={[styles.memCard, hit && styles.memCardOpen]}
+            >
+              <Text style={styles.memEmoji}>{hit ? '💖' : '☁️'}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      <PinkButton
+        label={playing ? 'Stop Reflex' : 'Start Reflex Game'}
+        variant="soft"
+        onPress={() => {
+          if (playing) {
+            setPlaying(false);
+          } else {
+            setScore(0);
+            setPlaying(true);
+          }
+        }}
+      />
+    </GlassCard>
   );
 };
 

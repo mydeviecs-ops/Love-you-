@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Animated, Platform, StyleSheet, Text, View } from 'react-native';
+import { Animated, Image, Platform, StyleSheet, Text, View } from 'react-native';
+
+const HASI_HOME_BG = require('./assets/hasi-home.png');
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { AlertTriangle, Hand } from 'lucide-react-native';
@@ -9,6 +11,9 @@ import { HeaderBar } from './src/components/HeaderBar';
 import { BottomNav } from './src/components/BottomNav';
 import { DrawerMenu } from './src/components/DrawerMenu';
 import { AppLockOverlay } from './src/components/AppLockOverlay';
+import { LiquidEdgeLight } from './src/components/LiquidEdgeLight';
+import { StartupPermissionsModal } from './src/components/StartupPermissionsModal';
+import { ApkReadyBanner } from './src/components/ApkReadyBanner';
 import { GlassCard, PinkButton } from './src/components/GlassCard';
 import { SplashScreen } from './src/screens/SplashScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
@@ -29,7 +34,7 @@ import { ActiveRoute } from './src/types/app';
 const USE_NATIVE_DRIVER = Platform.OS !== 'web';
 
 const SCREEN_TITLES: Record<ActiveRoute, string> = {
-  Home: 'Dashboard',
+  Home: 'Hasi',
   Scan: 'Smart Scan',
   Orb: 'Live Voice Orb',
   Memory: 'Memory Vault',
@@ -53,6 +58,8 @@ const MainShell: React.FC = () => {
     dismissGuardianAlert,
     triggerSosNow,
     recordUserActivity,
+    apkBanner,
+    setApkBanner,
   } = useApp();
 
   const renderScreen = () => {
@@ -91,6 +98,21 @@ const MainShell: React.FC = () => {
       showSparkles={settings.advanced.appearance.showSparkles}
       showClouds={settings.advanced.appearance.showClouds}
     >
+      {activeRoute === 'Home' && (
+        <View style={styles.homeBgContainer} pointerEvents="none">
+          <Image
+            source={HASI_HOME_BG}
+            style={styles.homeBgImage}
+            resizeMode="cover"
+            blurRadius={24}
+          />
+          <Image
+            source={HASI_HOME_BG}
+            style={styles.homeBgImage}
+            resizeMode="contain"
+          />
+        </View>
+      )}
       <SafeAreaView
         style={styles.safeArea}
         onTouchStart={recordUserActivity}
@@ -101,6 +123,9 @@ const MainShell: React.FC = () => {
       </SafeAreaView>
 
       <DrawerMenu />
+      <LiquidEdgeLight />
+      <StartupPermissionsModal />
+      <ApkReadyBanner banner={apkBanner} onDismiss={() => setApkBanner(null)} />
       {isLocked && <AppLockOverlay />}
 
       {/* Touch Guard Pocket Shield */}
@@ -219,6 +244,23 @@ export default function App() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
+  },
+  homeBgContainer: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    width: '100%',
+    height: '100%',
+    overflow: 'hidden',
+  },
+  homeBgImage: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: '100%',
+    height: '100%',
   },
   safeArea: {
     flex: 1,

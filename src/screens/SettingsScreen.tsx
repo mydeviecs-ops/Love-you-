@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -11,22 +12,32 @@ import {
 } from 'react-native';
 import {
   AlertTriangle,
+  BatteryCharging,
   Bell,
   Bluetooth,
+  Brain,
   Camera,
+  Car,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Contact,
+  Cpu,
   Eye,
   EyeOff,
   ExternalLink,
   Fingerprint,
   Hand,
+  Heart,
   Image as ImageIcon,
+  Info,
   KeyRound,
+  Link2,
   Lock,
   MapPin,
   MessageSquare,
   Mic,
+  Music,
   Phone,
   PhoneCall,
   RefreshCw,
@@ -41,11 +52,16 @@ import {
 } from 'lucide-react-native';
 import { useApp } from '../context/AppContext';
 import { GlassCard, PinkButton } from '../components/GlassCard';
+import { VoiceGuardianCard } from '../components/VoiceGuardianCard';
+import {
+  ALL_GEMINI_VOICES,
+  VOICE_CATALOG,
+} from '../services/geminiLiveService';
 import { openSystemAppSettings } from '../services/permissionsService';
+import { speakHindiNative } from '../services/nativeHasiBridge';
 import { HasiColors, HasiRadii } from '../theme/theme';
 import {
   AdvancedSettings,
-  GeminiVoiceName,
   PermissionKey,
   PersonalSettings,
   SettingsTab,
@@ -85,12 +101,14 @@ const FONT_SIZES: AdvancedSettings['appearance']['fontSize'][] = [
 ];
 
 const LANGUAGE_STYLES: AdvancedSettings['behaviour']['languageStyle'][] = [
+  'Auto',
+  'Bengali',
   'English',
   'Hinglish',
   'Friendly Bilingual',
 ];
 
-const VOICES: GeminiVoiceName[] = ['Kore', 'Aoede', 'Puck', 'Charon', 'Zephyr'];
+const INACTIVITY_PRESETS = [0, 2, 5, 10, 15, 30];
 
 const LOCK_TIMEOUTS = [30, 60, 120];
 
@@ -174,25 +192,38 @@ export const SettingsScreen: React.FC = () => {
     setSettingsTab,
     settings,
     osPermissions,
+    batteryOptExempt,
+    wakeWordModelReady,
+    refreshDeviceStatus,
+    fixBatteryOptimization,
     syncOsPermissions,
     requestAndTogglePermission,
     updatePersonalSettings,
     updateAdvancedSettings,
     updateAppLockSettings,
+    resetPersonalityToDefault,
     apiKeyStatus,
     apiKeyStatusMessage,
     saveAndValidateApiKey,
     clearApiKey,
+    savePicovoiceKey,
+    clearPicovoiceKey,
     lockApp,
     triggerSosNow,
+    memories,
+    setActiveRoute,
   } = useApp();
 
   const [apiKeyDraft, setApiKeyDraft] = useState(
     settings.personal.geminiApiKey
   );
   const [showKey, setShowKey] = useState(false);
+  const [pvKeyDraft, setPvKeyDraft] = useState('');
+  const [showPvKey, setShowPvKey] = useState(false);
+  const [pvFeedback, setPvFeedback] = useState('');
   const [permFeedback, setPermFeedback] = useState('');
   const [sosFeedback, setSosFeedback] = useState('');
+  const [songSavedFeedback, setSongSavedFeedback] = useState('');
 
   useEffect(() => {
     setApiKeyDraft(settings.personal.geminiApiKey);
@@ -208,38 +239,93 @@ export const SettingsScreen: React.FC = () => {
     setSosFeedback(msg);
   };
 
+  const handleSavePicovoice = async () => {
+    const res = await savePicovoiceKey(pvKeyDraft);
+    setPvFeedback(res.message);
+    if (res.ok) {
+      setPvKeyDraft('');
+    }
+  };
+
+  const [expandedSection, setExpandedSection] = useState<
+    SettingsTab | 'VoiceGuardian' | 'VoiceChange' | 'Memory' | 'About' | null
+  >(settingsTab);
+  const [expandedAdvSub, setExpandedAdvSub] = useState<
+    null | 'theme' | 'behaviour' | 'features' | 'wake' | 'keepalive' | 'safety'
+  >('behaviour');
+
+  useEffect(() => {
+    setExpandedSection(settingsTab);
+  }, [settingsTab]);
+
+  const toggleSection = (tab: SettingsTab | 'VoiceGuardian' | 'VoiceChange' | 'Memory' | 'About') => {
+    if (expandedSection === tab) {
+      setExpandedSection(null);
+    } else {
+      if (tab === 'Personal' || tab === 'Advanced' || tab === 'AppLock' || tab === 'Permissions') {
+        setSettingsTab(tab);
+      }
+      setExpandedSection(tab);
+    }
+  };
+
+  const toggleAdvSub = (
+    sub: 'theme' | 'behaviour' | 'features' | 'wake' | 'keepalive' | 'safety'
+  ) => {
+    setExpandedAdvSub((prev) => (prev === sub ? null : sub));
+  };
+
+  const grantedPermsCount = Object.values(settings.permissions).filter(Boolean).length;
+  const totalPermsCount = Object.keys(settings.permissions).length;
+
   return (
     <View style={styles.root}>
-      {/* Sub-Tabs */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.tabsRow}
-        style={styles.tabsBar}
-      >
-        {TABS.map((t) => {
-          const active = settingsTab === t.key;
-          return (
-            <Pressable
-              key={t.key}
-              onPress={() => setSettingsTab(t.key)}
-              style={[styles.tabPill, active && styles.tabPillActive]}
-            >
-              <Text style={[styles.tabText, active && { color: '#FFFFFF' }]}>
-                {t.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
-
       <ScrollView
         contentContainerStyle={styles.scrollBody}
         showsVerticalScrollIndicator={false}
       >
+        {/* 1. PERSONAL DETAILS & API KEY CARD */}
+        <Pressable
+          onPress={() => toggleSection('Personal')}
+          style={[
+            styles.sectionHeaderCard,
+            expandedSection === 'Personal' && styles.sectionHeaderCardActive,
+          ]}
+        >
+          <View style={styles.sectionIconWrap}>
+            <User size={19} color={HasiColors.hotPink} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.sectionTitle}>Personal Details & API Key</Text>
+            <Text style={styles.sectionSub} numberOfLines={1}>
+              {settings.personal.name.trim() || 'Profile'} • Gemini Live Key
+            </Text>
+          </View>
+          <View
+            style={[
+              styles.sectionBadge,
+              apiKeyStatus === 'valid' && styles.sectionBadgeOk,
+            ]}
+          >
+            <Text
+              style={[
+                styles.sectionBadgeText,
+                apiKeyStatus === 'valid' && { color: HasiColors.success },
+              ]}
+            >
+              {apiKeyStatus === 'valid' ? 'Key Ready' : 'Setup'}
+            </Text>
+          </View>
+          {expandedSection === 'Personal' ? (
+            <ChevronDown size={18} color={HasiColors.deepPurple} />
+          ) : (
+            <ChevronRight size={18} color={HasiColors.textMuted} />
+          )}
+        </Pressable>
+
         {/* PERSONAL SETTINGS */}
-        {settingsTab === 'Personal' && (
-          <>
+        {expandedSection === 'Personal' && (
+          <View style={styles.sectionBody}>
             <GlassCard strong style={styles.card}>
               <View style={styles.cardHead}>
                 <KeyRound size={19} color={HasiColors.hotPink} />
@@ -388,32 +474,115 @@ export const SettingsScreen: React.FC = () => {
                 style={styles.input}
               />
 
-              <Text style={styles.fieldLabel}>Music App</Text>
-              <TextInput
-                value={settings.personal.musicApp}
-                onChangeText={(musicApp) => updatePersonalSettings({ musicApp })}
-                placeholder="Spotify / YouTube Music / Apple Music"
-                placeholderTextColor={HasiColors.textMuted}
-                style={styles.input}
-              />
+              <Text style={styles.fieldLabel}>Music Preference (App)</Text>
+              <View style={styles.chipsRow}>
+                {['YouTube', 'Spotify', 'YT Music'].map((app) => {
+                  const active = settings.personal.musicApp === app;
+                  return (
+                    <Pressable
+                      key={app}
+                      onPress={() => updatePersonalSettings({ musicApp: app })}
+                      style={[styles.chip, active && styles.chipActive]}
+                    >
+                      <Text
+                        style={[styles.chipText, active && { color: '#FFFFFF' }]}
+                      >
+                        {app}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
 
-              <Text style={styles.fieldLabel}>Favorite Song</Text>
+              <Text style={styles.fieldLabel}>Favorite Song Headline</Text>
               <TextInput
                 value={settings.personal.favoriteSong}
                 onChangeText={(favoriteSong) =>
                   updatePersonalSettings({ favoriteSong })
                 }
-                placeholder="Your favorite track"
+                placeholder="Song title / headline"
                 placeholderTextColor={HasiColors.textMuted}
                 style={styles.input}
               />
+
+              <Text style={styles.fieldLabel}>Favorite Song Link (Optional URL)</Text>
+              <TextInput
+                value={settings.personal.favoriteSongLink}
+                onChangeText={(favoriteSongLink) =>
+                  updatePersonalSettings({ favoriteSongLink })
+                }
+                placeholder="https://open.spotify.com/... or https://youtu.be/..."
+                placeholderTextColor={HasiColors.textMuted}
+                autoCapitalize="none"
+                style={styles.input}
+              />
+
+              <PinkButton
+                label="Save Favorite Song"
+                variant="soft"
+                onPress={() =>
+                  setSongSavedFeedback(
+                    `Saved! Say "Play my favorite song" to play "${settings.personal.favoriteSong || 'your link'}".`
+                  )
+                }
+                icon={<Music size={15} color={HasiColors.deepPurple} />}
+              />
+              {!!songSavedFeedback && (
+                <Text style={styles.permFeedback}>{songSavedFeedback}</Text>
+              )}
             </GlassCard>
-          </>
+          </View>
         )}
 
+        {/* 2. ADVANCED & CHARACTER SETTINGS CARD */}
+        <Pressable
+          onPress={() => toggleSection('Advanced')}
+          style={[
+            styles.sectionHeaderCard,
+            expandedSection === 'Advanced' && styles.sectionHeaderCardActive,
+          ]}
+        >
+          <View style={styles.sectionIconWrap}>
+            <Sliders size={19} color={HasiColors.hotPink} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.sectionTitle}>Advanced & Character</Text>
+            <Text style={styles.sectionSub} numberOfLines={1}>
+              Voice ({settings.advanced.behaviour.voiceName}), Theme, Safety & Wake
+            </Text>
+          </View>
+          <View style={styles.sectionBadge}>
+            <Text style={styles.sectionBadgeText}>
+              {settings.advanced.behaviour.languageStyle}
+            </Text>
+          </View>
+          {expandedSection === 'Advanced' ? (
+            <ChevronDown size={18} color={HasiColors.deepPurple} />
+          ) : (
+            <ChevronRight size={18} color={HasiColors.textMuted} />
+          )}
+        </Pressable>
+
         {/* ADVANCED SETTINGS */}
-        {settingsTab === 'Advanced' && (
-          <>
+        {expandedSection === 'Advanced' && (
+          <View style={styles.sectionBody}>
+            <Pressable
+              onPress={() => toggleAdvSub('theme')}
+              style={[
+                styles.subCardHeader,
+                expandedAdvSub === 'theme' && styles.subCardHeaderActive,
+              ]}
+            >
+              <Sliders size={17} color={HasiColors.hotPink} />
+              <Text style={styles.subCardTitle}>Theme & Appearance</Text>
+              <Text style={styles.subCardMeta}>{settings.advanced.theme}</Text>
+              {expandedAdvSub === 'theme' ? (
+                <ChevronDown size={16} color={HasiColors.deepPurple} />
+              ) : (
+                <ChevronRight size={16} color={HasiColors.textMuted} />
+              )}
+            </Pressable>
+            {expandedAdvSub === 'theme' && (
             <GlassCard strong style={styles.card}>
               <View style={styles.cardHead}>
                 <Sliders size={18} color={HasiColors.hotPink} />
@@ -516,12 +685,73 @@ export const SettingsScreen: React.FC = () => {
                 }
               />
             </GlassCard>
+            )}
 
+            <Pressable
+              onPress={() => toggleAdvSub('behaviour')}
+              style={[
+                styles.subCardHeader,
+                expandedAdvSub === 'behaviour' && styles.subCardHeaderActive,
+              ]}
+            >
+              <Volume2 size={17} color={HasiColors.hotPink} />
+              <Text style={styles.subCardTitle}>Character, Voice & Typing</Text>
+              <Text style={styles.subCardMeta}>
+                {settings.advanced.behaviour.voiceName}
+              </Text>
+              {expandedAdvSub === 'behaviour' ? (
+                <ChevronDown size={16} color={HasiColors.deepPurple} />
+              ) : (
+                <ChevronRight size={16} color={HasiColors.textMuted} />
+              )}
+            </Pressable>
+            {expandedAdvSub === 'behaviour' && (
             <GlassCard strong style={styles.card}>
-              <Text style={styles.cardTitle}>Behaviour & Typing</Text>
+              <Text style={styles.cardTitle}>Character & Gemini Live Voice</Text>
+
+              <Text style={styles.fieldLabel}>Assistant Name (Fixed)</Text>
+              <View style={[styles.input, { justifyContent: 'center', opacity: 0.85 }]}>
+                <Text style={{ fontWeight: '800', color: HasiColors.deepPurple }}>
+                  Hasi (Non-editable)
+                </Text>
+              </View>
+
+              <Text style={styles.fieldLabel}>Character Mode</Text>
+              <View style={styles.chipsRow}>
+                {[
+                  { key: 'girlfriend' as const, label: 'Girlfriend • Hasi (Female)', voice: 'Aoede' as const },
+                  { key: 'friend' as const, label: 'Friend • Minarul (Male)', voice: 'Puck' as const },
+                  { key: 'assistant' as const, label: 'Assistant • Hasi (Female)', voice: 'Kore' as const },
+                ].map((c) => {
+                  const active = settings.advanced.behaviour.characterRole === c.key;
+                  return (
+                    <Pressable
+                      key={c.key}
+                      onPress={() =>
+                        updateAdvancedSettings((prev) => ({
+                          ...prev,
+                          behaviour: {
+                            ...prev.behaviour,
+                            characterRole: c.key,
+                            voiceName: c.voice,
+                          },
+                        }))
+                      }
+                      style={[styles.chip, active && styles.chipActive]}
+                    >
+                      <Text
+                        style={[styles.chipText, active && { color: '#FFFFFF' }]}
+                      >
+                        {c.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
               <Text style={styles.fieldLabel}>Gemini 3.8 Live Voice</Text>
               <View style={styles.chipsRow}>
-                {VOICES.map((v) => {
+                {ALL_GEMINI_VOICES.map((v) => {
                   const active = settings.advanced.behaviour.voiceName === v;
                   return (
                     <Pressable
@@ -543,6 +773,9 @@ export const SettingsScreen: React.FC = () => {
                   );
                 })}
               </View>
+              <Text style={styles.hintText}>
+                New voice takes effect from the next live session.
+              </Text>
 
               <Text style={styles.fieldLabel}>Language Style</Text>
               <View style={styles.chipsRow}>
@@ -569,6 +802,104 @@ export const SettingsScreen: React.FC = () => {
                   );
                 })}
               </View>
+
+              <Text style={styles.fieldLabel}>Hasi Personality (System Rules)</Text>
+              <TextInput
+                value={settings.advanced.behaviour.personality}
+                onChangeText={(personality) =>
+                  updateAdvancedSettings((prev) => ({
+                    ...prev,
+                    behaviour: { ...prev.behaviour, personality },
+                  }))
+                }
+                multiline
+                placeholder="Describe Hasi's personality..."
+                placeholderTextColor={HasiColors.textMuted}
+                style={[styles.input, { minHeight: 74, textAlignVertical: 'top' }]}
+              />
+              <PinkButton
+                label="Reset Personality to Default"
+                variant="soft"
+                onPress={resetPersonalityToDefault}
+              />
+
+              <ToggleRow
+                label="Echo Guard"
+                sub="ON: Mic pauses while Hasi speaks so she won't hear herself (tap ♥ to interrupt). Turn OFF only with headphones."
+                value={settings.advanced.behaviour.echoGuard}
+                onToggle={(val) =>
+                  updateAdvancedSettings((prev) => ({
+                    ...prev,
+                    behaviour: { ...prev.behaviour, echoGuard: val },
+                  }))
+                }
+              />
+
+              <Text style={styles.fieldLabel}>
+                {settings.advanced.behaviour.inactivityMin === 0
+                  ? '"Hey Hasi" Session Timeout: Never auto-end'
+                  : `"Hey Hasi" Session Timeout: Ends after ${settings.advanced.behaviour.inactivityMin} min silence`}
+              </Text>
+              <View style={styles.chipsRow}>
+                {INACTIVITY_PRESETS.map((m) => {
+                  const active =
+                    settings.advanced.behaviour.inactivityMin === m;
+                  return (
+                    <Pressable
+                      key={m}
+                      onPress={() =>
+                        updateAdvancedSettings((prev) => ({
+                          ...prev,
+                          behaviour: { ...prev.behaviour, inactivityMin: m },
+                        }))
+                      }
+                      style={[styles.chip, active && styles.chipActive]}
+                    >
+                      <Text
+                        style={[styles.chipText, active && { color: '#FFFFFF' }]}
+                      >
+                        {m === 0 ? 'Never' : `${m}m`}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <View style={styles.stepperRow}>
+                <Pressable
+                  onPress={() =>
+                    updateAdvancedSettings((prev) => ({
+                      ...prev,
+                      behaviour: {
+                        ...prev.behaviour,
+                        inactivityMin: Math.max(0, prev.behaviour.inactivityMin - 1),
+                      },
+                    }))
+                  }
+                  style={styles.stepBtn}
+                >
+                  <Text style={styles.stepBtnText}>- 1m</Text>
+                </Pressable>
+                <Text style={styles.stepValText}>
+                  {settings.advanced.behaviour.inactivityMin} min (0–30)
+                </Text>
+                <Pressable
+                  onPress={() =>
+                    updateAdvancedSettings((prev) => ({
+                      ...prev,
+                      behaviour: {
+                        ...prev.behaviour,
+                        inactivityMin: Math.min(30, prev.behaviour.inactivityMin + 1),
+                      },
+                    }))
+                  }
+                  style={styles.stepBtn}
+                >
+                  <Text style={styles.stepBtnText}>+ 1m</Text>
+                </Pressable>
+              </View>
+              <Text style={styles.hintText}>
+                Sessions started with ♥ stay active until you stop them manually.
+              </Text>
 
               <ToggleRow
                 label="Auto-Listen when opening Orb"
@@ -621,7 +952,323 @@ export const SettingsScreen: React.FC = () => {
                 }
               />
             </GlassCard>
+            )}
 
+            {/* Smart Features & Connected Accounts (All Activated) */}
+            <Pressable
+              onPress={() => toggleAdvSub('features')}
+              style={[
+                styles.subCardHeader,
+                expandedAdvSub === 'features' && styles.subCardHeaderActive,
+              ]}
+            >
+              <Cpu size={17} color={HasiColors.hotPink} />
+              <Text style={styles.subCardTitle}>Smart Features & Accounts</Text>
+              <Text style={styles.subCardMeta}>Active</Text>
+              {expandedAdvSub === 'features' ? (
+                <ChevronDown size={16} color={HasiColors.deepPurple} />
+              ) : (
+                <ChevronRight size={16} color={HasiColors.textMuted} />
+              )}
+            </Pressable>
+            {expandedAdvSub === 'features' && (
+            <GlassCard strong style={styles.card}>
+              <View style={styles.cardHead}>
+                <Cpu size={18} color={HasiColors.hotPink} />
+                <Text style={styles.cardTitle}>Activated Smart Features</Text>
+              </View>
+
+              <ToggleRow
+                icon={<BatteryCharging size={16} color={HasiColors.hotPink} />}
+                label="Battery Charger Announcer (Hindi)"
+                sub="Speaks in Hindi on plug-in, unplug & low battery (<15%)"
+                value={settings.advanced.features.batteryChargerAnnouncer}
+                onToggle={(v) =>
+                  updateAdvancedSettings((prev) => ({
+                    ...prev,
+                    features: { ...prev.features, batteryChargerAnnouncer: v },
+                  }))
+                }
+              />
+              <PinkButton
+                label="Test Hindi Battery Voice Alert"
+                variant="soft"
+                onPress={() =>
+                  speakHindiNative('चार्जर कनेक्ट हो गया है। चार्जिंग शुरू हो गई है।')
+                }
+                icon={<Volume2 size={15} color={HasiColors.deepPurple} />}
+              />
+
+              <ToggleRow
+                icon={<Car size={16} color={HasiColors.deepPurple} />}
+                label="Driving Mode (BN / EN / HI Auto-SMS)"
+                sub="Auto-rejects/replies in Bengali, English & Hindi while driving"
+                value={settings.advanced.features.drivingMode}
+                onToggle={(v) =>
+                  updateAdvancedSettings((prev) => ({
+                    ...prev,
+                    features: { ...prev.features, drivingMode: v },
+                  }))
+                }
+              />
+
+              <ToggleRow
+                icon={<PhoneCall size={16} color={HasiColors.deepPurple} />}
+                label="Call Announcer & Loud Speaker"
+                sub="Announces incoming caller & switches to loudspeaker"
+                value={settings.advanced.features.callAnnouncerSpeaker}
+                onToggle={(v) =>
+                  updateAdvancedSettings((prev) => ({
+                    ...prev,
+                    features: { ...prev.features, callAnnouncerSpeaker: v },
+                  }))
+                }
+              />
+
+              <ToggleRow
+                icon={<Heart size={16} color={HasiColors.hotPink} />}
+                label="Memory & Social Animation"
+                sub="Animated memory cards & social sharing transitions"
+                value={settings.advanced.features.memorySocialAnimation}
+                onToggle={(v) =>
+                  updateAdvancedSettings((prev) => ({
+                    ...prev,
+                    features: { ...prev.features, memorySocialAnimation: v },
+                  }))
+                }
+              />
+
+              <ToggleRow
+                icon={<Cpu size={16} color={HasiColors.deepPurple} />}
+                label="Agentic Skills"
+                sub="Multi-step voice automation for apps, files, alarms & builder"
+                value={settings.advanced.features.agenticSkills}
+                onToggle={(v) =>
+                  updateAdvancedSettings((prev) => ({
+                    ...prev,
+                    features: { ...prev.features, agenticSkills: v },
+                  }))
+                }
+              />
+
+              <ToggleRow
+                icon={<MessageSquare size={16} color={HasiColors.deepPurple} />}
+                label="WhatsApp Auto-Reply"
+                sub="Quick reply template when busy or screen locked"
+                value={settings.advanced.features.whatsappAutoReply}
+                onToggle={(v) =>
+                  updateAdvancedSettings((prev) => ({
+                    ...prev,
+                    features: { ...prev.features, whatsappAutoReply: v },
+                  }))
+                }
+              />
+
+              <Text style={styles.fieldLabel}>Connected Accounts</Text>
+              <View style={styles.chipsRow}>
+                {(['google', 'whatsapp', 'facebook', 'instagram', 'spotify'] as const).map((acc) => {
+                  const active = settings.advanced.features.connectedAccounts[acc];
+                  return (
+                    <Pressable
+                      key={acc}
+                      onPress={() =>
+                        updateAdvancedSettings((prev) => ({
+                          ...prev,
+                          features: {
+                            ...prev.features,
+                            connectedAccounts: {
+                              ...prev.features.connectedAccounts,
+                              [acc]: !active,
+                            },
+                          },
+                        }))
+                      }
+                      style={[styles.chip, active && styles.chipActive]}
+                    >
+                      <Text
+                        style={[styles.chipText, active && { color: '#FFFFFF' }]}
+                      >
+                        {acc.charAt(0).toUpperCase() + acc.slice(1)} {active ? '✓' : ''}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </GlassCard>
+            )}
+
+            {/* "Hey Hasi" Wake Word (Picovoice Porcupine) */}
+            <Pressable
+              onPress={() => toggleAdvSub('wake')}
+              style={[
+                styles.subCardHeader,
+                expandedAdvSub === 'wake' && styles.subCardHeaderActive,
+              ]}
+            >
+              <Mic size={17} color={HasiColors.hotPink} />
+              <Text style={styles.subCardTitle}>&quot;Hey Hasi&quot; Wake Word</Text>
+              <Text style={styles.subCardMeta}>
+                {settings.advanced.behaviour.wakeEnabled ? 'On' : 'Off'}
+              </Text>
+              {expandedAdvSub === 'wake' ? (
+                <ChevronDown size={16} color={HasiColors.deepPurple} />
+              ) : (
+                <ChevronRight size={16} color={HasiColors.textMuted} />
+              )}
+            </Pressable>
+            {expandedAdvSub === 'wake' && (
+            <GlassCard strong style={styles.card}>
+              <View style={styles.cardHead}>
+                <Mic size={18} color={HasiColors.hotPink} />
+                <Text style={styles.cardTitle}>&quot;Hey Hasi&quot; (Wake Word)</Text>
+              </View>
+              <Text style={styles.hintText}>
+                {wakeWordModelReady
+                  ? '✅ hey_hasi.ppn found in Android assets'
+                  : '⚠️ hey_hasi.ppn not bundled in assets/hey_hasi.ppn (see README to build with Porcupine wake word)'}
+              </Text>
+              <Text style={styles.hintText}>
+                {settings.advanced.behaviour.picovoiceAccessKey.trim()
+                  ? '✅ Picovoice AccessKey saved (Encrypted)'
+                  : '❌ Picovoice AccessKey not set'}
+              </Text>
+
+              <View style={styles.keyInputWrap}>
+                <TextInput
+                  value={pvKeyDraft}
+                  onChangeText={setPvKeyDraft}
+                  placeholder={
+                    settings.advanced.behaviour.picovoiceAccessKey.trim()
+                      ? 'Enter new Picovoice AccessKey to update'
+                      : 'Picovoice AccessKey (console.picovoice.ai)...'
+                  }
+                  placeholderTextColor={HasiColors.textMuted}
+                  secureTextEntry={!showPvKey}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={styles.keyInput}
+                />
+                <Pressable
+                  onPress={() => setShowPvKey((v) => !v)}
+                  style={styles.eyeBtn}
+                >
+                  {showPvKey ? (
+                    <EyeOff size={17} color={HasiColors.deepPurple} />
+                  ) : (
+                    <Eye size={17} color={HasiColors.deepPurple} />
+                  )}
+                </Pressable>
+              </View>
+
+              <View style={styles.btnRow}>
+                <PinkButton
+                  label="Save AccessKey"
+                  onPress={handleSavePicovoice}
+                  disabled={!pvKeyDraft.trim()}
+                  style={{ flex: 1 }}
+                />
+                {settings.advanced.behaviour.picovoiceAccessKey.trim().length >
+                  0 && (
+                  <PinkButton
+                    label="Clear"
+                    variant="outline"
+                    onPress={() => {
+                      clearPicovoiceKey();
+                      setPvFeedback('Picovoice AccessKey removed.');
+                    }}
+                    icon={<Trash2 size={15} color={HasiColors.hotPink} />}
+                  />
+                )}
+              </View>
+              {!!pvFeedback && <Text style={styles.permFeedback}>{pvFeedback}</Text>}
+            </GlassCard>
+            )}
+
+            {/* Keep Alive When Screen Off */}
+            <Pressable
+              onPress={() => toggleAdvSub('keepalive')}
+              style={[
+                styles.subCardHeader,
+                expandedAdvSub === 'keepalive' && styles.subCardHeaderActive,
+              ]}
+            >
+              <Smartphone size={17} color={HasiColors.hotPink} />
+              <Text style={styles.subCardTitle}>Keep Alive When Screen Off</Text>
+              {expandedAdvSub === 'keepalive' ? (
+                <ChevronDown size={16} color={HasiColors.deepPurple} />
+              ) : (
+                <ChevronRight size={16} color={HasiColors.textMuted} />
+              )}
+            </Pressable>
+            {expandedAdvSub === 'keepalive' && (
+            <GlassCard strong style={styles.card}>
+              <View style={styles.cardHead}>
+                <Smartphone size={18} color={HasiColors.hotPink} />
+                <Text style={styles.cardTitle}>Keep Alive When Screen Off</Text>
+              </View>
+
+              <StatusRow
+                title="Microphone permission"
+                ok={
+                  osPermissions.mic === 'granted' ||
+                  settings.permissions.mic
+                }
+                onFix={() => handlePermissionToggle('mic')}
+              />
+              <StatusRow
+                title="Notification permission"
+                ok={
+                  osPermissions.notifications === 'granted' ||
+                  settings.permissions.notifications
+                }
+                onFix={() => handlePermissionToggle('notifications')}
+              />
+              <StatusRow
+                title="Battery optimization exemption"
+                ok={batteryOptExempt}
+                onFix={fixBatteryOptimization}
+              />
+
+              <Text style={styles.hintText}>
+                On Xiaomi / Oppo / realme / vivo / Infinix phones, also enable &quot;Autostart&quot; and set Battery to &quot;No restrictions&quot; so the OS doesn&apos;t stop Hasi in background.
+              </Text>
+              <View style={styles.btnRow}>
+                <PinkButton
+                  label="Open App Settings"
+                  variant="soft"
+                  onPress={openSystemAppSettings}
+                  icon={<ExternalLink size={14} color={HasiColors.deepPurple} />}
+                  style={{ flex: 1 }}
+                />
+                <PinkButton
+                  label="Refresh"
+                  variant="outline"
+                  onPress={() => {
+                    syncOsPermissions();
+                    refreshDeviceStatus();
+                  }}
+                  icon={<RefreshCw size={14} color={HasiColors.hotPink} />}
+                />
+              </View>
+            </GlassCard>
+            )}
+
+            <Pressable
+              onPress={() => toggleAdvSub('safety')}
+              style={[
+                styles.subCardHeader,
+                expandedAdvSub === 'safety' && styles.subCardHeaderActive,
+              ]}
+            >
+              <Shield size={17} color={HasiColors.hotPink} />
+              <Text style={styles.subCardTitle}>Safety, Guard & Controls</Text>
+              {expandedAdvSub === 'safety' ? (
+                <ChevronDown size={16} color={HasiColors.deepPurple} />
+              ) : (
+                <ChevronRight size={16} color={HasiColors.textMuted} />
+              )}
+            </Pressable>
+            {expandedAdvSub === 'safety' && (
             <GlassCard strong style={styles.card}>
               <View style={styles.cardHead}>
                 <Shield size={18} color={HasiColors.hotPink} />
@@ -761,19 +1408,60 @@ export const SettingsScreen: React.FC = () => {
                 icon={<ShieldCheck size={16} color={HasiColors.deepPurple} />}
               />
             </GlassCard>
-          </>
+            )}
+          </View>
         )}
 
-        {/* APP LOCK & PRIVACY */}
-        {settingsTab === 'AppLock' && (
-          <GlassCard strong style={styles.card}>
-            <View style={styles.cardHead}>
-              <Lock size={19} color={HasiColors.hotPink} />
-              <Text style={styles.cardTitle}>App Lock & Privacy</Text>
-            </View>
-            <Text style={styles.hintText}>
-              Protect Hasi chats, journal entries, and documents with PIN, Fingerprint, Face/Chehre, or Voice Lock.
+        {/* 3. APP LOCK & PRIVACY CARD */}
+        <Pressable
+          onPress={() => toggleSection('AppLock')}
+          style={[
+            styles.sectionHeaderCard,
+            expandedSection === 'AppLock' && styles.sectionHeaderCardActive,
+          ]}
+        >
+          <View style={styles.sectionIconWrap}>
+            <Lock size={19} color={HasiColors.hotPink} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.sectionTitle}>App Lock & Privacy</Text>
+            <Text style={styles.sectionSub} numberOfLines={1}>
+              PIN, Fingerprint, Face Lock & Voice Lock
             </Text>
+          </View>
+          <View
+            style={[
+              styles.sectionBadge,
+              settings.appLock.enabled && styles.sectionBadgeOk,
+            ]}
+          >
+            <Text
+              style={[
+                styles.sectionBadgeText,
+                settings.appLock.enabled && { color: HasiColors.success },
+              ]}
+            >
+              {settings.appLock.enabled ? 'Enabled' : 'Off'}
+            </Text>
+          </View>
+          {expandedSection === 'AppLock' ? (
+            <ChevronDown size={18} color={HasiColors.deepPurple} />
+          ) : (
+            <ChevronRight size={18} color={HasiColors.textMuted} />
+          )}
+        </Pressable>
+
+        {/* APP LOCK & PRIVACY */}
+        {expandedSection === 'AppLock' && (
+          <View style={styles.sectionBody}>
+            <GlassCard strong style={styles.card}>
+              <View style={styles.cardHead}>
+                <Lock size={19} color={HasiColors.hotPink} />
+                <Text style={styles.cardTitle}>App Lock & Privacy</Text>
+              </View>
+              <Text style={styles.hintText}>
+                Protect Hasi chats, journal entries, and documents with PIN, Fingerprint, Face/Chehre, or Voice Lock.
+              </Text>
 
             <ToggleRow
               label="Enable App Lock on Launch"
@@ -835,12 +1523,55 @@ export const SettingsScreen: React.FC = () => {
               onPress={lockApp}
               icon={<Lock size={16} color="#FFFFFF" />}
             />
-          </GlassCard>
+            </GlassCard>
+          </View>
         )}
 
+        {/* 4. APP PERMISSIONS CARD */}
+        <Pressable
+          onPress={() => toggleSection('Permissions')}
+          style={[
+            styles.sectionHeaderCard,
+            expandedSection === 'Permissions' && styles.sectionHeaderCardActive,
+          ]}
+        >
+          <View style={styles.sectionIconWrap}>
+            <ShieldCheck size={19} color={HasiColors.hotPink} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.sectionTitle}>Permissions</Text>
+            <Text style={styles.sectionSub} numberOfLines={1}>
+              Mic, Camera, Location, Contacts, Phone & SMS
+            </Text>
+          </View>
+          <View
+            style={[
+              styles.sectionBadge,
+              grantedPermsCount === totalPermsCount && styles.sectionBadgeOk,
+            ]}
+          >
+            <Text
+              style={[
+                styles.sectionBadgeText,
+                grantedPermsCount === totalPermsCount && {
+                  color: HasiColors.success,
+                },
+              ]}
+            >
+              {grantedPermsCount}/{totalPermsCount}
+            </Text>
+          </View>
+          {expandedSection === 'Permissions' ? (
+            <ChevronDown size={18} color={HasiColors.deepPurple} />
+          ) : (
+            <ChevronRight size={18} color={HasiColors.textMuted} />
+          )}
+        </Pressable>
+
         {/* APP PERMISSIONS */}
-        {settingsTab === 'Permissions' && (
-          <GlassCard strong style={styles.card}>
+        {expandedSection === 'Permissions' && (
+          <View style={styles.sectionBody}>
+            <GlassCard strong style={styles.card}>
             <View style={styles.cardHead}>
               <ShieldCheck size={19} color={HasiColors.hotPink} />
               <Text style={styles.cardTitle}>App Permissions (Live OS Sync)</Text>
@@ -900,7 +1631,235 @@ export const SettingsScreen: React.FC = () => {
                 />
               );
             })}
-          </GlassCard>
+            </GlassCard>
+          </View>
+        )}
+
+        {/* 4B. VOICE GUARDIAN CARD */}
+        <Pressable
+          onPress={() => toggleSection('VoiceGuardian')}
+          style={[
+            styles.sectionHeaderCard,
+            expandedSection === 'VoiceGuardian' && styles.sectionHeaderCardActive,
+          ]}
+        >
+          <View style={styles.sectionIconWrap}>
+            <Shield size={19} color={HasiColors.hotPink} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.sectionTitle}>Voice Guardian</Text>
+            <Text style={styles.sectionSub} numberOfLines={1}>
+              6-Step Voice Lock • Stranger Warning & Emergency Siren
+            </Text>
+          </View>
+          <View
+            style={[
+              styles.sectionBadge,
+              settings.advanced.safety.enrolledVoiceProfile && styles.sectionBadgeOk,
+            ]}
+          >
+            <Text
+              style={[
+                styles.sectionBadgeText,
+                settings.advanced.safety.enrolledVoiceProfile && {
+                  color: HasiColors.success,
+                },
+              ]}
+            >
+              {settings.advanced.safety.enrolledVoiceProfile ? '6/6 Ready' : 'Add Voice'}
+            </Text>
+          </View>
+          {expandedSection === 'VoiceGuardian' ? (
+            <ChevronDown size={18} color={HasiColors.deepPurple} />
+          ) : (
+            <ChevronRight size={18} color={HasiColors.textMuted} />
+          )}
+        </Pressable>
+
+        {expandedSection === 'VoiceGuardian' && (
+          <View style={styles.sectionBody}>
+            <VoiceGuardianCard />
+          </View>
+        )}
+
+        {/* 4C. VOICE CHANGE CARD (10 VOICES: FEMALE & MALE) */}
+        <Pressable
+          onPress={() => toggleSection('VoiceChange')}
+          style={[
+            styles.sectionHeaderCard,
+            expandedSection === 'VoiceChange' && styles.sectionHeaderCardActive,
+          ]}
+        >
+          <View style={styles.sectionIconWrap}>
+            <Volume2 size={19} color={HasiColors.hotPink} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.sectionTitle}>Voice Change</Text>
+            <Text style={styles.sectionSub} numberOfLines={1}>
+              10 Male & Female Voices • Active: {settings.advanced.behaviour.voiceName}
+            </Text>
+          </View>
+          <View style={styles.sectionBadge}>
+            <Text style={styles.sectionBadgeText}>
+              {settings.advanced.behaviour.voiceName}
+            </Text>
+          </View>
+          {expandedSection === 'VoiceChange' ? (
+            <ChevronDown size={18} color={HasiColors.deepPurple} />
+          ) : (
+            <ChevronRight size={18} color={HasiColors.textMuted} />
+          )}
+        </Pressable>
+
+        {expandedSection === 'VoiceChange' && (
+          <View style={styles.sectionBody}>
+            <GlassCard strong style={styles.card}>
+              <Text style={styles.cardTitle}>Voice Change (10 Voices)</Text>
+              <Text style={styles.hintText}>
+                Choose any Male or Female voice below. Your selected voice applies to your next Live conversation.
+              </Text>
+
+              <Text style={styles.fieldLabel}>Female Voices (5)</Text>
+              <View style={styles.chipsRow}>
+                {VOICE_CATALOG.filter((v) => v.gender === 'Female').map((v) => {
+                  const active = settings.advanced.behaviour.voiceName === v.name;
+                  return (
+                    <Pressable
+                      key={v.name}
+                      onPress={() =>
+                        updateAdvancedSettings((prev) => ({
+                          ...prev,
+                          behaviour: { ...prev.behaviour, voiceName: v.name },
+                        }))
+                      }
+                      style={[styles.chip, active && styles.chipActive]}
+                    >
+                      <Text style={[styles.chipText, active && { color: '#FFFFFF' }]}>
+                        ♀ {v.name} • {v.style}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <Text style={styles.fieldLabel}>Male Voices (5)</Text>
+              <View style={styles.chipsRow}>
+                {VOICE_CATALOG.filter((v) => v.gender === 'Male').map((v) => {
+                  const active = settings.advanced.behaviour.voiceName === v.name;
+                  return (
+                    <Pressable
+                      key={v.name}
+                      onPress={() =>
+                        updateAdvancedSettings((prev) => ({
+                          ...prev,
+                          behaviour: { ...prev.behaviour, voiceName: v.name },
+                        }))
+                      }
+                      style={[styles.chip, active && styles.chipActive]}
+                    >
+                      <Text style={[styles.chipText, active && { color: '#FFFFFF' }]}>
+                        ♂ {v.name} • {v.style}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </GlassCard>
+          </View>
+        )}
+
+        {/* 5. MEMORY VAULT (4 CARD CONTAINERS) */}
+        <Pressable
+          onPress={() => toggleSection('Memory')}
+          style={[
+            styles.sectionHeaderCard,
+            expandedSection === 'Memory' && styles.sectionHeaderCardActive,
+          ]}
+        >
+          <View style={styles.sectionIconWrap}>
+            <Brain size={19} color={HasiColors.hotPink} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.sectionTitle}>Memory Vault (4 Cards)</Text>
+            <Text style={styles.sectionSub} numberOfLines={1}>
+              Personal, Preference, Fact & Reminder cards
+            </Text>
+          </View>
+          <View style={styles.sectionBadge}>
+            <Text style={styles.sectionBadgeText}>{memories.length}</Text>
+          </View>
+          {expandedSection === 'Memory' ? (
+            <ChevronDown size={18} color={HasiColors.deepPurple} />
+          ) : (
+            <ChevronRight size={18} color={HasiColors.textMuted} />
+          )}
+        </Pressable>
+
+        {expandedSection === 'Memory' && (
+          <View style={styles.sectionBody}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+              {(['Personal', 'Preference', 'Fact', 'Reminder'] as const).map((cat) => {
+                const count = memories.filter((m) => m.category === cat).length;
+                return (
+                  <Pressable
+                    key={cat}
+                    onPress={() => setActiveRoute('Memory')}
+                    style={{ width: '48%' }}
+                  >
+                    <GlassCard strong style={styles.card}>
+                      <Text style={styles.cardTitle}>{cat}</Text>
+                      <Text style={styles.hintText}>{count} saved items</Text>
+                    </GlassCard>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        )}
+
+        {/* 6. ABOUT HASI & FACEBOOK LINK */}
+        <Pressable
+          onPress={() => toggleSection('About')}
+          style={[
+            styles.sectionHeaderCard,
+            expandedSection === 'About' && styles.sectionHeaderCardActive,
+          ]}
+        >
+          <View style={styles.sectionIconWrap}>
+            <Info size={19} color={HasiColors.hotPink} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.sectionTitle}>About Hasi</Text>
+            <Text style={styles.sectionSub} numberOfLines={1}>
+              Developer Profile & Facebook Page
+            </Text>
+          </View>
+          {expandedSection === 'About' ? (
+            <ChevronDown size={18} color={HasiColors.deepPurple} />
+          ) : (
+            <ChevronRight size={18} color={HasiColors.textMuted} />
+          )}
+        </Pressable>
+
+        {expandedSection === 'About' && (
+          <View style={styles.sectionBody}>
+            <GlassCard strong style={styles.card}>
+              <View style={styles.cardHead}>
+                <Info size={18} color={HasiColors.hotPink} />
+                <Text style={styles.cardTitle}>About Hasi AI Assistant</Text>
+              </View>
+              <Text style={styles.hintText}>
+                Powered by Gemini 3.8 Live. Follow or connect with us on Facebook:
+              </Text>
+              <PinkButton
+                label="Facebook"
+                onPress={() =>
+                  Linking.openURL('https://www.facebook.com/Khairamari.khairamari')
+                }
+                icon={<Link2 size={16} color="#FFFFFF" />}
+              />
+            </GlassCard>
+          </View>
         )}
       </ScrollView>
     </View>
@@ -937,6 +1896,24 @@ const ToggleRow: React.FC<{
   </View>
 );
 
+const StatusRow: React.FC<{
+  title: string;
+  ok: boolean;
+  onFix: () => void;
+}> = ({ title, ok, onFix }) => (
+  <View style={styles.statusCheckRow}>
+    <Text style={styles.statusCheckText}>
+      {ok ? '✅ ' : '⚠️ '}
+      {title}
+    </Text>
+    {!ok && (
+      <Pressable onPress={onFix} style={styles.fixPill}>
+        <Text style={styles.fixPillText}>Fix</Text>
+      </Pressable>
+    )}
+  </View>
+);
+
 const styles = StyleSheet.create({
   root: {
     flex: 1,
@@ -969,8 +1946,92 @@ const styles = StyleSheet.create({
   },
   scrollBody: {
     paddingHorizontal: 14,
-    paddingBottom: 24,
+    paddingTop: 6,
+    paddingBottom: 28,
+    gap: 10,
+  },
+  sectionHeaderCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    borderRadius: HasiRadii.lg,
+    backgroundColor: 'rgba(255,255,255,0.88)',
+    borderWidth: 1,
+    borderColor: 'rgba(233,30,140,0.16)',
+    shadowColor: '#2D1640',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 10,
+    elevation: 3,
+  },
+  sectionHeaderCardActive: {
+    borderColor: HasiColors.hotPink,
+    backgroundColor: 'rgba(255,255,255,0.96)',
+  },
+  sectionIconWrap: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: 'rgba(233,30,140,0.1)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sectionTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: HasiColors.deepPurple,
+  },
+  sectionSub: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: HasiColors.textMuted,
+    marginTop: 2,
+  },
+  sectionBadge: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: HasiRadii.pill,
+    backgroundColor: 'rgba(233,30,140,0.1)',
+  },
+  sectionBadgeOk: {
+    backgroundColor: 'rgba(16,185,129,0.12)',
+  },
+  sectionBadgeText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: HasiColors.hotPink,
+  },
+  sectionBody: {
+    gap: 10,
+    marginBottom: 4,
+  },
+  subCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: HasiRadii.md,
+    backgroundColor: 'rgba(255,255,255,0.78)',
+    borderWidth: 1,
+    borderColor: 'rgba(233,30,140,0.14)',
+  },
+  subCardHeaderActive: {
+    borderColor: HasiColors.hotPink,
+    backgroundColor: 'rgba(255,255,255,0.95)',
+  },
+  subCardTitle: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: HasiColors.deepPurple,
+  },
+  subCardMeta: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: HasiColors.hotPink,
   },
   card: {
     gap: 10,
@@ -1062,6 +2123,56 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     color: HasiColors.deepPurple,
+  },
+  stepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  stepBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: HasiRadii.pill,
+    backgroundColor: 'rgba(233, 30, 140, 0.12)',
+    borderWidth: 1,
+    borderColor: HasiColors.hotPinkLight,
+  },
+  stepBtnText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: HasiColors.hotPink,
+  },
+  stepValText: {
+    flex: 1,
+    textAlign: 'center',
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: HasiColors.deepPurple,
+  },
+  statusCheckRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(233, 30, 140, 0.08)',
+  },
+  statusCheckText: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: HasiColors.textPrimary,
+  },
+  fixPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: HasiRadii.pill,
+    backgroundColor: HasiColors.hotPink,
+  },
+  fixPillText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
   },
   toggleRow: {
     flexDirection: 'row',

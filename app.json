@@ -4,6 +4,7 @@
     "slug": "hasi-ai-assistant",
     "version": "1.0.0",
     "orientation": "portrait",
+    "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "backgroundColor": "#FFD6F0",
     "ios": {
@@ -19,7 +20,9 @@
     },
     "android": {
       "package": "com.minarulmalitha.hasi",
+      "icon": "./assets/icon.png",
       "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#FFD6F0"
       },
       "permissions": [
@@ -41,10 +44,22 @@
         "READ_EXTERNAL_STORAGE",
         "USE_BIOMETRIC",
         "USE_FINGERPRINT",
-        "VIBRATE"
+        "VIBRATE",
+        "WAKE_LOCK",
+        "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_MICROPHONE",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.READ_CONTACTS",
+        "android.permission.WRITE_CONTACTS"
       ]
     },
     "plugins": [
+      "./plugins/withHasiAndroid",
       [
         "react-native-audio-api",
         {
@@ -57,7 +72,9 @@
             "android.permission.FOREGROUND_SERVICE_MICROPHONE"
           ],
           "androidForegroundService": true,
-          "androidFSTypes": ["microphone"]
+          "androidFSTypes": [
+            "microphone"
+          ]
         }
       ],
       [
@@ -77,13 +94,13 @@
     "web": {
       "bundler": "metro",
       "output": "single",
-      "favicon": ""
+      "favicon": "./assets/icon.png"
     },
+    "owner": "hasiais-team",
     "extra": {
       "eas": {
-        "projectId": "b9162458-15f7-4859-8220-b2d20e7afd3f"
+        "projectId": "7c73fa12-b61b-4aa0-b808-88a16524771f"
       }
-    },
-    "owner": "minarul199"
+    }
   }
 }

@@ -14,7 +14,15 @@ import { GlassCard, PinkButton } from '../components/GlassCard';
 import { HasiColors, HasiRadii } from '../theme/theme';
 
 export const RulesScreen: React.FC = () => {
-  const { rules, addRule, toggleRule, removeRule } = useApp();
+  const {
+    rules,
+    addRule,
+    toggleRule,
+    removeRule,
+    settings,
+    updateAdvancedSettings,
+    resetPersonalityToDefault,
+  } = useApp();
   const [title, setTitle] = useState('');
   const [instruction, setInstruction] = useState('');
 
@@ -33,16 +41,44 @@ export const RulesScreen: React.FC = () => {
       <GlassCard strong style={styles.card}>
         <View style={styles.headerRow}>
           <ScrollText size={20} color={HasiColors.hotPink} />
-          <Text style={styles.title}>Hasi Rules & Persona</Text>
+          <Text style={styles.title}>Core Personality (System Prompt)</Text>
         </View>
         <Text style={styles.sub}>
-          Active rules are sent directly in Gemini 3.8 Live&apos;s systemInstruction so Hasi always follows your boundaries and preferences.
+          Synced with Settings → Advanced. Sent directly in Gemini 3.8 Live&apos;s systemInstruction.
+        </Text>
+        <TextInput
+          value={settings.advanced.behaviour.personality}
+          onChangeText={(personality) =>
+            updateAdvancedSettings((prev) => ({
+              ...prev,
+              behaviour: { ...prev.behaviour, personality },
+            }))
+          }
+          placeholder="Hasi's core personality prompt..."
+          placeholderTextColor={HasiColors.textMuted}
+          multiline
+          style={[styles.input, { minHeight: 74, textAlignVertical: 'top' }]}
+        />
+        <PinkButton
+          label="Reset Personality to Default"
+          variant="soft"
+          onPress={resetPersonalityToDefault}
+        />
+      </GlassCard>
+
+      <GlassCard strong style={styles.card}>
+        <View style={styles.headerRow}>
+          <ScrollText size={20} color={HasiColors.hotPink} />
+          <Text style={styles.title}>Custom Hasi Rules</Text>
+        </View>
+        <Text style={styles.sub}>
+          Active rules are combined with your Core Personality so Hasi always follows your boundaries and preferences.
         </Text>
 
         <TextInput
           value={title}
           onChangeText={setTitle}
-          placeholder="Rule title (e.g., Speak in Hinglish)"
+          placeholder="Rule title (e.g., Speak in Bengali)"
           placeholderTextColor={HasiColors.textMuted}
           style={styles.input}
         />

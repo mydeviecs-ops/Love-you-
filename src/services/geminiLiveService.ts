@@ -2,11 +2,42 @@ import { GeminiVoiceName } from '../types/app';
 
 export const GEMINI_LIVE_MODEL = 'models/gemini-3.8-live';
 export const GEMINI_LIVE_MODEL_ID = 'gemini-3.8-live';
+export const GEMINI_LIVE_MODEL_CANDIDATES = ['models/gemini-3.8-live'];
 
 const GEMINI_WS_ENDPOINT =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 
-const GEMINI_REST_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+export const GEMINI_REST_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+
+export const ALL_GEMINI_VOICES: GeminiVoiceName[] = [
+  'Aoede',
+  'Kore',
+  'Leda',
+  'Zephyr',
+  'Autonoe',
+  'Puck',
+  'Charon',
+  'Fenrir',
+  'Orus',
+  'Enceladus',
+];
+
+export const VOICE_CATALOG: Array<{
+  name: GeminiVoiceName;
+  gender: 'Female' | 'Male';
+  style: string;
+}> = [
+  { name: 'Aoede', gender: 'Female', style: 'Sweet & Romantic' },
+  { name: 'Kore', gender: 'Female', style: 'Warm & Caring' },
+  { name: 'Leda', gender: 'Female', style: 'Soft & Melodic' },
+  { name: 'Zephyr', gender: 'Female', style: 'Bright & Cheerful' },
+  { name: 'Autonoe', gender: 'Female', style: 'Calm & Gentle' },
+  { name: 'Puck', gender: 'Male', style: 'Friendly & Energetic' },
+  { name: 'Charon', gender: 'Male', style: 'Deep & Calm' },
+  { name: 'Fenrir', gender: 'Male', style: 'Bold & Confident' },
+  { name: 'Orus', gender: 'Male', style: 'Clear & Warm' },
+  { name: 'Enceladus', gender: 'Male', style: 'Soft & Deep' },
+];
 
 export type LiveConnectionState =
   | 'disconnected'
@@ -29,12 +60,14 @@ export interface LiveFunctionResponse {
 export interface LiveSessionCallbacks {
   onStateChange?: (state: LiveConnectionState, detail?: string) => void;
   onAudioChunk?: (base64Pcm24k: string, mimeType: string) => void;
+  onNewTurn?: () => void;
   onInputTranscript?: (text: string) => void;
   onOutputTranscript?: (text: string) => void;
   onTextPart?: (text: string) => void;
   onToolCall?: (calls: LiveToolCall[]) => Promise<LiveFunctionResponse[]>;
   onInterrupted?: () => void;
   onTurnComplete?: () => void;
+  onReconnecting?: (attempt: number, reason: string) => void;
   onError?: (errorMessage: string) => void;
   onClose?: (code: number, reason: string) => void;
 }
@@ -93,6 +126,19 @@ const HASI_PHONE_TOOLS = [
         },
       },
       {
+        name: 'send_email',
+        description: 'Opens the email composer to send an email.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            to: { type: 'STRING', description: 'Recipient email address' },
+            subject: { type: 'STRING', description: 'Email subject' },
+            body: { type: 'STRING', description: 'Email body' },
+          },
+          required: ['to'],
+        },
+      },
+      {
         name: 'search_contacts',
         description:
           'Searches device phone contacts by name (requires Contacts permission).',
@@ -108,6 +154,306 @@ const HASI_PHONE_TOOLS = [
         },
       },
       {
+        name: 'open_app',
+        description:
+          'Opens an installed Android app by name (e.g. WhatsApp, YouTube, Instagram, Facebook, Chrome, Spotify, Camera, Settings).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            appName: {
+              type: 'STRING',
+              description: 'Name of the app to open',
+            },
+          },
+          required: ['appName'],
+        },
+      },
+      {
+        name: 'device_control',
+        description:
+          'Controls phone hardware and settings: flashlight (on/off), ringer (normal/vibrate/silent), volume (0-100), auto_rotation (on/off), dnd (on/off), screen_pinning (on/off), or opens wifi, bluetooth, hotspot, battery, display, storage, accessibility, notifications settings.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            target: {
+              type: 'STRING',
+              description:
+                'One of: flashlight, ringer, volume, auto_rotation, dnd, screen_pinning, wifi, bluetooth, hotspot, battery, display, storage, accessibility, notifications',
+            },
+            state: {
+              type: 'STRING',
+              description:
+                'Desired value: on, off, normal, vibrate, silent, or volume percentage 0-100',
+            },
+          },
+          required: ['target'],
+        },
+      },
+      {
+        name: 'control_media',
+        description: 'Controls music/video playback: play, pause, next, previous, toggle.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            action: {
+              type: 'STRING',
+              description: 'One of: play, pause, next, previous, toggle',
+            },
+          },
+          required: ['action'],
+        },
+      },
+      {
+        name: 'set_alarm',
+        description: 'Sets an Android alarm for a specific hour (0-23) and minute (0-59).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            hour: { type: 'NUMBER', description: 'Hour 0-23' },
+            minute: { type: 'NUMBER', description: 'Minute 0-59' },
+            label: { type: 'STRING', description: 'Alarm label' },
+          },
+          required: ['hour', 'minute'],
+        },
+      },
+      {
+        name: 'set_timer',
+        description: 'Starts an Android countdown timer for N seconds.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            seconds: { type: 'NUMBER', description: 'Timer duration in seconds' },
+            label: { type: 'STRING', description: 'Timer label' },
+          },
+          required: ['seconds'],
+        },
+      },
+      {
+        name: 'add_calendar_event',
+        description: 'Creates a new calendar event.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            title: { type: 'STRING', description: 'Event title' },
+            description: { type: 'STRING', description: 'Event details' },
+            minutesFromNow: { type: 'NUMBER', description: 'Start offset in minutes' },
+          },
+          required: ['title'],
+        },
+      },
+      {
+        name: 'clipboard_action',
+        description: 'Reads or writes device clipboard text.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            action: { type: 'STRING', description: 'read or write' },
+            text: { type: 'STRING', description: 'Text to copy when action is write' },
+          },
+          required: ['action'],
+        },
+      },
+      {
+        name: 'manage_files_cache',
+        description: 'Clears app cache memory or opens phone storage manager.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            action: { type: 'STRING', description: 'clear_cache or open_storage' },
+          },
+          required: ['action'],
+        },
+      },
+      {
+        name: 'send_whatsapp',
+        description: 'Opens WhatsApp to send a message to a phone number or contact.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            target: { type: 'STRING', description: 'Phone number or contact name' },
+            message: { type: 'STRING', description: 'Message text' },
+          },
+          required: ['message'],
+        },
+      },
+      {
+        name: 'post_social_media',
+        description:
+          'Picks a photo or video from the gallery/album (with user permission) and shares/posts it directly to Facebook or Instagram (feed post or story).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            platform: { type: 'STRING', description: 'facebook or instagram' },
+            caption: { type: 'STRING', description: 'Post caption' },
+            isStory: { type: 'BOOLEAN', description: 'true to post as Story, false for regular post' },
+          },
+          required: ['platform'],
+        },
+      },
+      {
+        name: 'screen_control',
+        description:
+          'Controls the phone screen via Accessibility Service: go back, home, recents, open notifications, lock screen, take screenshot, scroll up/down, click a button by visible text, or type text.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            action: {
+              type: 'STRING',
+              description:
+                'One of: back, home, recents, notifications, lock, screenshot, scroll_down, scroll_up, click_text, type_text',
+            },
+            arg: {
+              type: 'STRING',
+              description: 'Optional text for click_text or type_text',
+            },
+          },
+          required: ['action'],
+        },
+      },
+      {
+        name: 'set_brightness',
+        description: 'Sets screen brightness percentage (5 to 100).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            percent: { type: 'NUMBER', description: 'Brightness percentage 5-100' },
+          },
+          required: ['percent'],
+        },
+      },
+      {
+        name: 'get_device_health',
+        description:
+          'Returns real-time phone health: battery percentage, charging status, available/total storage GB, available/total RAM MB, and device model.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {},
+        },
+      },
+      {
+        name: 'get_recent_notifications',
+        description:
+          'Reads recent device notifications (WhatsApp, SMS, and other apps) so Hasi can summarize them or draft a reply.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {},
+        },
+      },
+      {
+        name: 'read_screen_context',
+        description:
+          'Reads visible text and active app on the phone screen via Accessibility Service so Hasi can read, summarize, translate, copy, or draft a reply.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {},
+        },
+      },
+      {
+        name: 'navigate_maps',
+        description:
+          'Opens Google Maps and starts turn-by-turn navigation to a destination.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            destination: { type: 'STRING', description: 'Place, address, or landmark name' },
+          },
+          required: ['destination'],
+        },
+      },
+      {
+        name: 'search_gallery',
+        description:
+          'Finds recent photos, videos, or screenshots in the phone gallery.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            query: { type: 'STRING', description: 'Optional filename or keyword filter' },
+            kind: { type: 'STRING', description: 'image, video, or screenshot' },
+          },
+        },
+      },
+      {
+        name: 'search_documents',
+        description:
+          'Searches Downloads and Documents folders on the phone for PDF, TXT, DOC, or DOCX files.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            query: { type: 'STRING', description: 'Optional filename keyword' },
+          },
+        },
+      },
+      {
+        name: 'generate_ai_image',
+        description:
+          'Generates a real AI image, logo, poster, YouTube thumbnail, wallpaper, or business advertisement using the Gemini/Imagen image engine and saves/displays it.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            prompt: { type: 'STRING', description: 'Detailed visual description of the image or poster' },
+            isAdvertisement: { type: 'BOOLEAN', description: 'true if creating an ad, poster, flyer, or thumbnail' },
+          },
+          required: ['prompt'],
+        },
+      },
+      {
+        name: 'create_document',
+        description:
+          'Creates a real downloadable document file (PDF, Word DOC, Excel XLS, Presentation PPT, TXT, or CSV) on the phone.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            title: { type: 'STRING', description: 'Document title' },
+            content: { type: 'STRING', description: 'Full body text or comma-separated rows for CSV/XLS' },
+            format: { type: 'STRING', description: 'One of: pdf, doc, xls, ppt, txt, csv' },
+          },
+          required: ['title', 'content', 'format'],
+        },
+      },
+      {
+        name: 'build_android_apk',
+        description:
+          'Generates a real Android Kotlin/Gradle project and submits it to the configured Cloud Build Server to compile and validate an installable APK.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            appName: { type: 'STRING', description: 'Name of the Android app to build' },
+            packageName: { type: 'STRING', description: 'Android package id like com.hasi.calculator' },
+            mainActivityKotlin: { type: 'STRING', description: 'Complete Kotlin MainActivity.kt source code' },
+          },
+          required: ['appName', 'mainActivityKotlin'],
+        },
+      },
+      {
+        name: 'set_driving_mode',
+        description:
+          'Turns Driving Mode on or off (when on, sends automatic Bengali/English/Hindi busy SMS replies).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            enabled: { type: 'BOOLEAN', description: 'true to enable, false to disable' },
+            callerTarget: {
+              type: 'STRING',
+              description: 'Optional caller number/name to send driving auto-reply SMS immediately',
+            },
+          },
+          required: ['enabled'],
+        },
+      },
+      {
+        name: 'open_code_builder',
+        description:
+          'Opens Hasi built-in Termux & Code Builder and optionally builds and previews an HTML/JS website or app in the built-in browser.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            title: { type: 'STRING', description: 'Project title' },
+            htmlCode: { type: 'STRING', description: 'Optional complete HTML page to preview in built-in browser' },
+          },
+          required: ['title'],
+        },
+      },
+      {
         name: 'get_location_and_weather',
         description:
           'Gets current GPS city/location and live weather (requires Location permission).',
@@ -119,13 +465,13 @@ const HASI_PHONE_TOOLS = [
       {
         name: 'play_music',
         description:
-          'Opens the user preferred Music app to play or search a song (requires Audio permission).',
+          'Plays a song or the user saved favorite song in their preferred music app (YouTube, Spotify, YT Music).',
         parameters: {
           type: 'OBJECT',
           properties: {
             query: {
               type: 'STRING',
-              description: 'Song name, mood, or artist',
+              description: 'Song name, artist, or "favorite" to play user saved favorite song',
             },
           },
           required: ['query'],
@@ -150,7 +496,7 @@ const HASI_PHONE_TOOLS = [
       },
       {
         name: 'open_website',
-        description: 'Opens a webpage URL in the Hasi browser or device browser.',
+        description: 'Opens a webpage URL in the Hasi built-in browser or device browser.',
         parameters: {
           type: 'OBJECT',
           properties: {
@@ -206,21 +552,27 @@ export async function validateGeminiApiKey(
   }
 
   try {
-    const modelUrl = `${GEMINI_REST_BASE}/models/${GEMINI_LIVE_MODEL_ID}?key=${encodeURIComponent(apiKey)}`;
-    const resp = await fetch(modelUrl, { method: 'GET' });
+    const listResp = await fetch(
+      `${GEMINI_REST_BASE}/models?pageSize=200&key=${encodeURIComponent(apiKey)}`,
+      { method: 'GET' }
+    );
 
-    if (resp.ok) {
-      const data = await resp.json();
-      return {
-        valid: true,
-        message: `Verified & connected to ${data.displayName || 'Gemini 3.8 Live'}.`,
-        modelVerified: data.name || GEMINI_LIVE_MODEL,
-      };
+    if (listResp.ok) {
+      const bodyText = await listResp.text();
+      if (bodyText.includes(GEMINI_LIVE_MODEL_ID)) {
+        return {
+          valid: true,
+          message: `Key verified ✅ ${GEMINI_LIVE_MODEL_ID} found & ready.`,
+          modelVerified: GEMINI_LIVE_MODEL,
+        };
+      }
+      const wsResult = await testLiveSetupHandshake(apiKey);
+      return wsResult;
     }
 
-    let errorDetail = `HTTP ${resp.status}`;
+    let errorDetail = `HTTP ${listResp.status}`;
     try {
-      const errJson = await resp.json();
+      const errJson = await listResp.json();
       if (errJson?.error?.message) {
         errorDetail = errJson.error.message;
       }
@@ -228,39 +580,33 @@ export async function validateGeminiApiKey(
       // ignore
     }
 
-    if (resp.status === 400 || resp.status === 401 || resp.status === 403) {
+    if (
+      listResp.status === 400 ||
+      listResp.status === 401 ||
+      listResp.status === 403
+    ) {
       return {
         valid: false,
-        message: `Invalid or unauthorized Gemini API key: ${errorDetail}`,
+        message: `Invalid or unauthorized Gemini API key (${listResp.status}): ${errorDetail}`,
       };
     }
 
-    if (resp.status === 404) {
-      const listResp = await fetch(
-        `${GEMINI_REST_BASE}/models?key=${encodeURIComponent(apiKey)}`
-      );
-      if (!listResp.ok) {
-        const listErr = await listResp.json().catch(() => ({}));
-        return {
-          valid: false,
-          message:
-            listErr?.error?.message ||
-            `API key rejected (${listResp.status}). Please verify your key.`,
-        };
-      }
-      return await testLiveSetupHandshake(apiKey);
+    if (listResp.status === 429) {
+      return {
+        valid: false,
+        message: 'Rate limit exceeded (429). Please wait a moment and try again.',
+      };
     }
 
     return {
       valid: false,
-      message: `Unable to verify API key (${errorDetail}).`,
+      message: `Server error while verifying key (${errorDetail}).`,
     };
-  } catch (err) {
-    const message =
-      err instanceof Error ? err.message : 'Network error during key validation.';
+  } catch {
     return {
       valid: false,
-      message: `Connection failed while verifying API key: ${message}`,
+      message:
+        'No internet connection or unable to reach Gemini server. Check your network/airplane mode.',
     };
   }
 }
@@ -358,12 +704,31 @@ export class GeminiLiveClient {
   private ws: WebSocket | null = null;
   private state: LiveConnectionState = 'disconnected';
   private callbacks: LiveSessionCallbacks = {};
+  private lastOptions: LiveSessionOptions | null = null;
   private setupResolve: (() => void) | null = null;
   private setupReject: ((err: Error) => void) | null = null;
   private lastWsErrorDetail: string | null = null;
+  private activeModelIndex = 0;
+  private setupCompletedOnce = false;
+
+  private shouldStayConnected = false;
+  private resumeHandle: string | null = null;
+  private attempts = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private dropAudio = false;
+  private newTurn = true;
+  private lastActivity = Date.now();
 
   public getState(): LiveConnectionState {
     return this.state;
+  }
+
+  public getLastActivity(): number {
+    return this.lastActivity;
+  }
+
+  public touchActivity(): void {
+    this.lastActivity = Date.now();
   }
 
   public isConnected(): boolean {
@@ -377,6 +742,15 @@ export class GeminiLiveClient {
   private setState(next: LiveConnectionState, detail?: string) {
     this.state = next;
     this.callbacks.onStateChange?.(next, detail);
+  }
+
+  /**
+   * User interrupted Hasi mid-answer: ignore remaining audio/transcript of this turn
+   * until turnComplete or the next user speech turn.
+   */
+  public interrupt(): void {
+    this.dropAudio = true;
+    this.callbacks.onInterrupted?.();
   }
 
   public async connect(
@@ -393,25 +767,51 @@ export class GeminiLiveClient {
     }
 
     this.disconnect();
+    this.lastOptions = { ...options, apiKey };
     this.callbacks = callbacks;
-    this.lastWsErrorDetail = null;
-    this.setState('connecting', 'Connecting to Gemini 3.8 Live...');
+    this.shouldStayConnected = true;
+    this.resumeHandle = null;
+    this.attempts = 0;
+    this.activeModelIndex = 0;
+    this.setupCompletedOnce = false;
+    this.dropAudio = false;
+    this.newTurn = true;
+    this.lastActivity = Date.now();
 
-    const wsUrl = `${GEMINI_WS_ENDPOINT}?key=${encodeURIComponent(apiKey)}`;
+    return this.openSocket(true);
+  }
+
+  private openSocket(isInitial: boolean): Promise<void> {
+    const options = this.lastOptions;
+    if (!options) return Promise.reject(new Error('Missing session options'));
+
+    this.clearRetryTimer();
+    this.lastWsErrorDetail = null;
+    this.setState(
+      'connecting',
+      this.attempts > 0
+        ? `Reconnecting (${this.attempts}/5)...`
+        : 'Connecting to Gemini 3.8 Live...'
+    );
+
+    const wsUrl = `${GEMINI_WS_ENDPOINT}?key=${encodeURIComponent(options.apiKey)}`;
 
     return new Promise<void>((resolve, reject) => {
-      this.setupResolve = resolve;
-      this.setupReject = reject;
+      if (isInitial) {
+        this.setupResolve = resolve;
+        this.setupReject = reject;
+      }
 
       let setupTimeout: ReturnType<typeof setTimeout> | null = setTimeout(() => {
         if (this.state === 'connecting') {
-          const errMsg = 'Timed out waiting for Gemini 3.8 Live setupComplete.';
-          this.setState('error', errMsg);
-          this.callbacks.onError?.(errMsg);
-          this.setupReject?.(new Error(errMsg));
-          this.setupResolve = null;
-          this.setupReject = null;
-          this.disconnect();
+          const errMsg =
+            'Timed out waiting for Gemini 3.8 Live connection. Check your internet connection.';
+          if (this.shouldStayConnected && this.attempts < 5) {
+            this.closeSocketOnly();
+            this.scheduleRetry('timeout');
+          } else {
+            this.failPermanently(errMsg);
+          }
         }
       }, 15000);
 
@@ -422,26 +822,55 @@ export class GeminiLiveClient {
         }
       };
 
-      const ws = new WebSocket(wsUrl);
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch (err) {
+        clearTimer();
+        const errMsg =
+          err instanceof Error
+            ? err.message
+            : 'Unable to open WebSocket (offline or airplane mode).';
+        this.failPermanently(errMsg);
+        return;
+      }
       this.ws = ws;
 
       ws.onopen = () => {
+        if (ws !== this.ws) return;
+        const sr: Record<string, unknown> = {};
+        if (this.resumeHandle) {
+          sr.handle = this.resumeHandle;
+        }
+        const currentModel =
+          GEMINI_LIVE_MODEL_CANDIDATES[this.activeModelIndex] || GEMINI_LIVE_MODEL;
         const setupPayload: Record<string, unknown> = {
           setup: {
-            model: GEMINI_LIVE_MODEL,
+            model: currentModel,
             generationConfig: {
               responseModalities: ['AUDIO'],
               speechConfig: {
                 voiceConfig: {
                   prebuiltVoiceConfig: {
-                    voiceName: options.voiceName || 'Kore',
+                    voiceName: options.voiceName || 'Aoede',
                   },
                 },
+              },
+            },
+            realtimeInputConfig: {
+              automaticActivityDetection: {
+                disabled: false,
+                startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
+                endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
+                prefixPaddingMs: 120,
+                silenceDurationMs: 350,
               },
             },
             tools: HASI_PHONE_TOOLS,
             inputAudioTranscription: {},
             outputAudioTranscription: {},
+            contextWindowCompression: { slidingWindow: {} },
+            sessionResumption: sr,
             ...(options.systemInstruction
               ? {
                   systemInstruction: {
@@ -455,37 +884,57 @@ export class GeminiLiveClient {
       };
 
       ws.onmessage = async (event) => {
+        if (ws !== this.ws) return;
         try {
           const raw = await extractWsMessageText(event.data);
           const msg = JSON.parse(raw);
 
           if (msg.error) {
-            const errMsg =
-              msg.error.message || 'Gemini 3.8 Live returned an error.';
             clearTimer();
-            this.setState('error', errMsg);
-            this.callbacks.onError?.(errMsg);
-            if (this.setupReject) {
-              this.setupReject(new Error(errMsg));
-              this.setupResolve = null;
-              this.setupReject = null;
-            }
+            const errMsg =
+              msg.error.message || 'Gemini Live returned a server error.';
+            this.failPermanently(errMsg);
             return;
           }
 
           if (msg.setupComplete) {
             clearTimer();
-            this.setState('connected', 'Gemini 3.8 Live • Active');
+            this.attempts = 0;
+            this.setupCompletedOnce = true;
+            const activeModelLabel =
+              GEMINI_LIVE_MODEL_CANDIDATES[this.activeModelIndex] || GEMINI_LIVE_MODEL;
+            this.setState(
+              'connected',
+              `${activeModelLabel.replace('models/', '')} • Active`
+            );
             if (this.setupResolve) {
               this.setupResolve();
               this.setupResolve = null;
               this.setupReject = null;
             }
+            if (!isInitial) {
+              resolve();
+            }
+            return;
+          }
+
+          if (msg.sessionResumptionUpdate) {
+            const u = msg.sessionResumptionUpdate;
+            if (u.resumable && typeof u.newHandle === 'string' && u.newHandle) {
+              this.resumeHandle = u.newHandle;
+            }
+          }
+
+          if (msg.goAway) {
+            clearTimer();
+            this.closeSocketOnly();
+            this.scheduleRetry('goAway');
             return;
           }
 
           // Handle Live API Function / Phone Control Tool Calls
           if (msg.toolCall?.functionCalls && this.callbacks.onToolCall) {
+            this.lastActivity = Date.now();
             const calls: LiveToolCall[] = msg.toolCall.functionCalls.map(
               (fc: { id?: string; name: string; args?: Record<string, unknown> }) => ({
                 id: fc.id || fc.name,
@@ -502,14 +951,22 @@ export class GeminiLiveClient {
           if (!sc) return;
 
           if (sc.interrupted) {
+            this.dropAudio = false;
             this.callbacks.onInterrupted?.();
           }
 
           if (sc.inputTranscription?.text) {
+            if (this.newTurn) {
+              this.newTurn = false;
+              this.dropAudio = false;
+              this.callbacks.onNewTurn?.();
+            }
+            this.lastActivity = Date.now();
             this.callbacks.onInputTranscript?.(sc.inputTranscription.text);
           }
 
-          if (sc.outputTranscription?.text) {
+          if (sc.outputTranscription?.text && !this.dropAudio) {
+            this.lastActivity = Date.now();
             this.callbacks.onOutputTranscript?.(sc.outputTranscription.text);
           }
 
@@ -517,22 +974,31 @@ export class GeminiLiveClient {
           if (Array.isArray(parts)) {
             for (const part of parts) {
               if (
+                !this.dropAudio &&
                 part.inlineData?.data &&
                 typeof part.inlineData?.mimeType === 'string' &&
                 part.inlineData.mimeType.includes('audio/pcm')
               ) {
+                this.lastActivity = Date.now();
                 this.callbacks.onAudioChunk?.(
                   part.inlineData.data,
                   part.inlineData.mimeType
                 );
               }
-              if (typeof part.text === 'string' && part.text.length > 0) {
+              if (
+                !this.dropAudio &&
+                typeof part.text === 'string' &&
+                part.text.length > 0
+              ) {
+                this.lastActivity = Date.now();
                 this.callbacks.onTextPart?.(part.text);
               }
             }
           }
 
           if (sc.turnComplete) {
+            this.newTurn = true;
+            this.dropAudio = false;
             this.callbacks.onTurnComplete?.();
           }
         } catch (err) {
@@ -545,40 +1011,120 @@ export class GeminiLiveClient {
       };
 
       ws.onerror = (ev) => {
+        if (ws !== this.ws) return;
         const msg = (ev as { message?: string })?.message;
         if (msg) {
           this.lastWsErrorDetail = msg;
         }
-        // Let onclose emit the final reason with close code
       };
 
       ws.onclose = (event) => {
         clearTimer();
+        if (ws !== this.ws) return;
+        this.ws = null;
+
+        if (!this.shouldStayConnected) {
+          this.setState('disconnected', 'Session ended cleanly');
+          this.callbacks.onClose?.(event.code, 'Session ended cleanly');
+          return;
+        }
+
         const reason =
           event.reason ||
           this.lastWsErrorDetail ||
-          (event.code === 1000
-            ? 'Session ended cleanly'
-            : `Gemini 3.8 Live disconnected (code ${event.code}). Tap Reconnect to continue.`);
+          `Connection closed (code ${event.code})`;
 
-        if (this.setupReject) {
-          this.setState('error', reason);
-          this.callbacks.onError?.(reason);
-          this.setupReject(new Error(reason));
-          this.setupResolve = null;
-          this.setupReject = null;
-        } else if (event.code !== 1000) {
-          this.setState('disconnected', reason);
-          if (this.lastWsErrorDetail) {
-            this.callbacks.onError?.(reason);
+        // 1007 / 1008 = server rejected setup or key; try fallback Live model if setup hasn't succeeded yet
+        if (event.code === 1007 || event.code === 1008) {
+          if (
+            !this.setupCompletedOnce &&
+            this.activeModelIndex + 1 < GEMINI_LIVE_MODEL_CANDIDATES.length
+          ) {
+            this.activeModelIndex += 1;
+            const nextModel = GEMINI_LIVE_MODEL_CANDIDATES[this.activeModelIndex];
+            this.setState('connecting', `Switching to ${nextModel.replace('models/', '')}...`);
+            this.openSocket(false).then(resolve).catch(reject);
+            return;
           }
-        } else {
-          this.setState('disconnected', reason);
+          this.failPermanently(`Server rejected connection: ${reason}`);
+          return;
         }
-        this.ws = null;
-        this.callbacks.onClose?.(event.code, reason);
+
+        if (reason.includes('400') || reason.includes('401') || reason.includes('403')) {
+          this.failPermanently(`API key invalid or unauthorized: ${reason}`);
+          return;
+        }
+
+        if (reason.includes('429')) {
+          this.failPermanently('Rate limit exceeded. Please wait and try again.');
+          return;
+        }
+
+        // Unexpected disconnect while session should stay connected -> auto-reconnect!
+        this.scheduleRetry(reason);
       };
     });
+  }
+
+  private scheduleRetry(why: string): void {
+    if (!this.shouldStayConnected) return;
+    if (this.attempts >= 5) {
+      this.failPermanently(
+        `Connection lost repeatedly (${why}). Check your internet and try again.`
+      );
+      return;
+    }
+    this.attempts += 1;
+    const delayMs = Math.min(8000, this.attempts * 1500);
+    this.setState('connecting', `Reconnecting (${this.attempts}/5)...`);
+    this.callbacks.onReconnecting?.(this.attempts, why);
+    this.clearRetryTimer();
+    this.retryTimer = setTimeout(() => {
+      if (this.shouldStayConnected) {
+        this.openSocket(false).catch(() => {});
+      }
+    }, delayMs);
+  }
+
+  private failPermanently(reason: string): void {
+    this.shouldStayConnected = false;
+    this.clearRetryTimer();
+    this.closeSocketOnly();
+    this.setState('error', reason);
+    this.callbacks.onError?.(reason);
+    if (this.setupReject) {
+      this.setupReject(new Error(reason));
+      this.setupResolve = null;
+      this.setupReject = null;
+    }
+    this.callbacks.onClose?.(1006, reason);
+  }
+
+  private clearRetryTimer(): void {
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+  }
+
+  private closeSocketOnly(): void {
+    if (this.ws) {
+      try {
+        this.ws.onopen = null;
+        this.ws.onmessage = null;
+        this.ws.onerror = null;
+        this.ws.onclose = null;
+        if (
+          this.ws.readyState === WebSocket.OPEN ||
+          this.ws.readyState === WebSocket.CONNECTING
+        ) {
+          this.ws.close(1000, 'Client disconnect');
+        }
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
   }
 
   public sendToolResponse(functionResponses: LiveFunctionResponse[]): void {
@@ -601,12 +1147,21 @@ export class GeminiLiveClient {
     this.ws.send(
       JSON.stringify({
         realtimeInput: {
-          mediaChunks: [
-            {
-              mimeType: 'audio/pcm;rate=16000',
-              data: base64Pcm16k,
-            },
-          ],
+          audio: {
+            mimeType: 'audio/pcm;rate=16000',
+            data: base64Pcm16k,
+          },
+        },
+      })
+    );
+  }
+
+  public sendRealtimeText(text: string): void {
+    if (!this.isConnected() || !this.ws) return;
+    this.ws.send(
+      JSON.stringify({
+        realtimeInput: {
+          text,
         },
       })
     );
@@ -622,12 +1177,10 @@ export class GeminiLiveClient {
     this.ws.send(
       JSON.stringify({
         realtimeInput: {
-          mediaChunks: [
-            {
-              mimeType,
-              data: base64Data,
-            },
-          ],
+          video: {
+            mimeType,
+            data: base64Data,
+          },
         },
       })
     );
@@ -640,6 +1193,7 @@ export class GeminiLiveClient {
     if (!this.isConnected() || !this.ws) {
       throw new Error('Gemini 3.8 Live session is not connected.');
     }
+    this.lastActivity = Date.now();
     const parts: Array<Record<string, unknown>> = [];
     if (image) {
       parts.push({
@@ -667,26 +1221,155 @@ export class GeminiLiveClient {
   }
 
   public disconnect(): void {
-    if (this.ws) {
-      try {
-        this.ws.onopen = null;
-        this.ws.onmessage = null;
-        this.ws.onerror = null;
-        this.ws.onclose = null;
-        if (
-          this.ws.readyState === WebSocket.OPEN ||
-          this.ws.readyState === WebSocket.CONNECTING
-        ) {
-          this.ws.close(1000, 'Client disconnect');
-        }
-      } catch {
-        // ignore
-      }
-      this.ws = null;
-    }
+    this.shouldStayConnected = false;
+    this.clearRetryTimer();
+    this.setupResolve = null;
+    this.setupReject = null;
+    this.closeSocketOnly();
     if (this.state !== 'disconnected') {
       this.state = 'disconnected';
       this.callbacks.onStateChange?.('disconnected', 'Disconnected');
     }
   }
+}
+
+export async function generateTextOrVisionRest(options: {
+  apiKey: string;
+  prompt: string;
+  systemInstruction?: string;
+  image?: { base64: string; mimeType: string };
+}): Promise<string> {
+  const apiKey = options.apiKey.trim();
+  if (!apiKey) {
+    throw new Error('Gemini API key is missing.');
+  }
+
+  const parts: Array<Record<string, unknown>> = [];
+  if (options.image) {
+    parts.push({
+      inlineData: {
+        mimeType: options.image.mimeType || 'image/jpeg',
+        data: options.image.base64,
+      },
+    });
+  }
+  parts.push({ text: options.prompt });
+
+  const bodyPayload: Record<string, unknown> = {
+    contents: [{ role: 'user', parts }],
+    ...(options.systemInstruction
+      ? { systemInstruction: { parts: [{ text: options.systemInstruction }] } }
+      : {}),
+  };
+
+  const models = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-2.5-flash-lite'];
+  let lastError = 'Unable to get response from Gemini.';
+
+  for (const model of models) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+    try {
+      const resp = await fetch(
+        `${GEMINI_REST_BASE}/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(bodyPayload),
+          signal: controller.signal,
+        }
+      );
+      clearTimeout(timer);
+
+      if (!resp.ok) {
+        let msg = `HTTP ${resp.status}`;
+        try {
+          const errJson = await resp.json();
+          if (errJson?.error?.message) msg = errJson.error.message;
+        } catch {
+          // ignore
+        }
+        lastError = msg;
+        if (resp.status === 404 || resp.status === 400) continue;
+        throw new Error(msg);
+      }
+
+      const json = await resp.json();
+      const candidateParts = json?.candidates?.[0]?.content?.parts;
+      if (Array.isArray(candidateParts)) {
+        const text = candidateParts
+          .map((p: { text?: string }) => p.text || '')
+          .join('')
+          .trim();
+        if (text) return text;
+      }
+      lastError = 'Gemini returned an empty response.';
+    } catch (err) {
+      clearTimeout(timer);
+      if (err instanceof Error && err.name === 'AbortError') {
+        lastError = 'Request timed out. Check your internet connection.';
+      } else if (err instanceof Error) {
+        lastError = err.message;
+      }
+    }
+  }
+
+  throw new Error(lastError);
+}
+
+export async function previewGeminiVoice(options: {
+  apiKey: string;
+  voiceName: GeminiVoiceName;
+  onAudioChunk: (base64Pcm24k: string) => void;
+}): Promise<boolean> {
+  const key = options.apiKey.trim();
+  if (!key) return false;
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    let gotAudio = false;
+    const client = new GeminiLiveClient();
+
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(safetyTimer);
+      try {
+        client.disconnect();
+      } catch {
+        // ignore
+      }
+      resolve(ok);
+    };
+
+    const safetyTimer = setTimeout(() => finish(gotAudio), 7500);
+
+    client.connect(
+      {
+        apiKey: key,
+        voiceName: options.voiceName,
+        systemInstruction:
+          'You are doing a 1-sentence voice preview. Speak naturally, warmly, and concisely.',
+      },
+      {
+        onStateChange: (st) => {
+          if (st === 'connected') {
+            client.sendRealtimeText(
+              `Say warmly in 1 short sentence: Hi! This is ${options.voiceName}, how do I sound?`
+            );
+          } else if (st === 'error') {
+            finish(false);
+          }
+        },
+        onAudioChunk: (b64) => {
+          gotAudio = true;
+          options.onAudioChunk(b64);
+        },
+        onTurnComplete: () => {
+          setTimeout(() => finish(gotAudio), 600);
+        },
+        onError: () => finish(false),
+        onClose: () => finish(gotAudio),
+      }
+    );
+  });
 }

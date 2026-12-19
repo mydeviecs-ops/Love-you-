@@ -1,31 +1,40 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
+import { LinearGradient } from 'expo-linear-gradient';
 import {
   AlertTriangle,
   BookOpen,
   Calendar,
+  Camera,
   CloudSun,
+  FileText,
   Heart,
+  ImagePlus,
   KeyRound,
   MessageSquare,
   Mic,
+  MicOff,
   Music,
   NotebookPen,
+  Paperclip,
   Phone,
   Send,
-  Smile,
-  Sparkles,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react-native';
 import { useApp } from '../context/AppContext';
 import { GlassCard, PinkButton } from '../components/GlassCard';
@@ -34,8 +43,11 @@ import {
   executePlayMusic,
   executeSendSms,
 } from '../services/phoneControlService';
-import { HasiColors, HasiRadii, HasiTypography } from '../theme/theme';
+import { HasiColors, HasiRadii, HasiShadows, HasiTypography } from '../theme/theme';
 import { MoodType } from '../types/app';
+
+const USE_NATIVE_DRIVER = Platform.OS !== 'web';
+const ENERGY_INTERVAL_MS = 90 * 60 * 1000; // changes every 1.5 hours (1..15)
 
 const MOODS: Array<{ mood: MoodType; emoji: string; color: string }> = [
   { mood: 'Happy', emoji: '😊', color: '#EC4899' },
@@ -45,11 +57,26 @@ const MOODS: Array<{ mood: MoodType; emoji: string; color: string }> = [
   { mood: 'Excited', emoji: '💖', color: '#F43F5E' },
 ];
 
+function computeEnergyLevel(nowMs: number): number {
+  return ((Math.floor(nowMs / ENERGY_INTERVAL_MS) + 12) % 15) + 1;
+}
+
 export const HomeScreen: React.FC = () => {
   const {
     settings,
     isAiReady,
-    liveState,
+    liveStatus,
+    liveError,
+    dismissLiveError,
+    isModelSpeaking,
+    isMuted,
+    toggleMute,
+    inputVolume,
+    outputVolume,
+    liveInputCaption,
+    liveOutputCaption,
+    handleHeartPress,
+    toggleWakeWord,
     mood,
     setMood,
     journal,
@@ -64,11 +91,14 @@ export const HomeScreen: React.FC = () => {
     refreshWeather,
     triggerSosNow,
     requestAndTogglePermission,
+    fontScale,
   } = useApp();
 
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [quickInput, setQuickInput] = useState('');
+  const [wakeFeedback, setWakeFeedback] = useState('');
   const [activeSheet, setActiveSheet] = useState<
-    null | 'gaane' | 'padhai' | 'journal' | 'phone'
+    null | 'gaane' | 'padhai' | 'journal' | 'phone' | 'attach'
   >(null);
   const [journalTitle, setJournalTitle] = useState('');
   const [journalBody, setJournalBody] = useState('');
@@ -77,28 +107,64 @@ export const HomeScreen: React.FC = () => {
   const [smsBody, setSmsBody] = useState('');
   const [phoneFeedback, setPhoneFeedback] = useState('');
 
-  const fontScale =
-    settings.advanced.appearance.fontSize === 'Compact'
-      ? 0.92
-      : settings.advanced.appearance.fontSize === 'Large'
-      ? 1.12
-      : 1;
+  const heartScale = useRef(new Animated.Value(1)).current;
 
-  const greetingText = useMemo(() => {
-    const hr = new Date().getHours();
+  // Refresh clock every 60s so greeting (Morning/Afternoon/Evening/Night) & Energy (1..15) stay accurate
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const energyValue = useMemo(() => computeEnergyLevel(nowMs), [nowMs]);
+
+  const isLiveActive =
+    liveStatus === 'connecting' ||
+    liveStatus === 'listening' ||
+    liveStatus === 'thinking' ||
+    liveStatus === 'speaking';
+
+  const isServiceActive = isLiveActive || liveStatus === 'standby';
+
+  useEffect(() => {
+    const level =
+      liveStatus === 'speaking'
+        ? outputVolume
+        : liveStatus === 'listening'
+        ? inputVolume
+        : 0;
+    const target = isLiveActive ? 1.05 + level * 0.2 : 1;
+    Animated.spring(heartScale, {
+      toValue: target,
+      friction: 6,
+      tension: 90,
+      useNativeDriver: USE_NATIVE_DRIVER,
+    }).start();
+  }, [liveStatus, inputVolume, outputVolume, isLiveActive, heartScale]);
+
+  const greetingMeta = useMemo(() => {
+    const d = new Date(nowMs);
+    const hr = d.getHours();
     const prefix =
-      hr < 12 ? 'Good Morning' : hr < 17 ? 'Good Afternoon' : 'Good Evening';
-    const name = settings.personal.name.trim();
-    return name ? `${prefix}, ${name}!` : `${prefix}, Bestie!`;
-  }, [settings.personal.name]);
+      hr >= 5 && hr < 12
+        ? 'Good morning,'
+        : hr >= 12 && hr < 17
+        ? 'Good afternoon,'
+        : hr >= 17 && hr < 21
+        ? 'Good evening,'
+        : 'Good night,';
+    const name = settings.personal.name.trim() || 'Friend';
+    return { prefix, name };
+  }, [nowMs, settings.personal.name]);
 
   const dateInfo = useMemo(() => {
-    const now = new Date();
+    const d = new Date(nowMs);
     return {
-      day: now.toLocaleDateString('en-US', { weekday: 'short' }),
-      date: now.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+      dayNum: String(d.getDate()),
+      sub: `${d.toLocaleDateString('en-US', {
+        weekday: 'short',
+      })}, ${d.toLocaleDateString('en-US', { month: 'short' })}`,
     };
-  }, []);
+  }, [nowMs]);
 
   const currentMoodMeta = MOODS.find((m) => m.mood === mood) || MOODS[0];
 
@@ -108,12 +174,74 @@ export const HomeScreen: React.FC = () => {
     setMood(next.mood);
   };
 
+  const handleToggleWake = async (next: boolean) => {
+    setWakeFeedback('');
+    if (next && !settings.advanced.behaviour.picovoiceAccessKey.trim()) {
+      setWakeFeedback('Add Picovoice AccessKey in Settings → Advanced first.');
+      openSettings('Advanced');
+      return;
+    }
+    const res = await toggleWakeWord(next);
+    if (!res.ok) {
+      setWakeFeedback(res.message);
+    }
+  };
+
   const handleQuickSend = async () => {
     const text = quickInput.trim();
     if (!text) return;
     setQuickInput('');
     setActiveRoute('Chat');
     await sendChatPrompt(text);
+  };
+
+  const handlePickPhotoAndAsk = async () => {
+    setActiveSheet(null);
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      base64: true,
+      quality: 0.75,
+    });
+    if (!res.canceled && res.assets[0]?.base64) {
+      const a = res.assets[0];
+      setActiveRoute('Chat');
+      await sendChatPrompt(quickInput.trim() || 'Analyze this image for me.', {
+        image: {
+          base64: a.base64!,
+          mimeType: a.mimeType || 'image/jpeg',
+          uri: a.uri,
+        },
+        source: 'vision',
+      });
+      setQuickInput('');
+    }
+  };
+
+  const handleCameraScanAndAsk = async () => {
+    setActiveSheet(null);
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (!perm.granted) return;
+    const res = await ImagePicker.launchCameraAsync({
+      base64: true,
+      quality: 0.75,
+    });
+    if (!res.canceled && res.assets[0]?.base64) {
+      const a = res.assets[0];
+      setActiveRoute('Chat');
+      await sendChatPrompt(
+        quickInput.trim() ||
+          'Scan this photo or document and explain immediately what it is about.',
+        {
+          image: {
+            base64: a.base64!,
+            mimeType: a.mimeType || 'image/jpeg',
+            uri: a.uri,
+          },
+          source: 'vision',
+        }
+      );
+      setQuickInput('');
+    }
   };
 
   const handleSaveJournal = () => {
@@ -145,252 +273,248 @@ export const HomeScreen: React.FC = () => {
     await refreshWeather();
   };
 
+  const heartGradient: [string, string] =
+    liveStatus === 'error'
+      ? ['#8E24AA', '#4A148C']
+      : liveStatus === 'standby'
+      ? ['#F06292', '#C2185B']
+      : isModelSpeaking
+      ? ['#C084FC', '#E91E8C']
+      : ['#EF5350', '#E91E8C'];
+
   return (
     <View style={styles.root}>
-      <ScrollView
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={styles.scrollContent}
-      >
-        {/* Greeting + Live Status Banner */}
-        <GlassCard strong style={styles.heroCard}>
-          <View style={styles.heroTopRow}>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.greeting, { fontSize: 21 * fontScale }]}>
-                {greetingText}
-              </Text>
-              <Text style={[styles.subGreeting, { fontSize: 13 * fontScale }]}>
-                {isAiReady
-                  ? 'Gemini 3.8 Live is ready to listen, chat, read docs & control phone actions.'
-                  : 'Add your Gemini API key in Settings to activate Gemini 3.8 Live.'}
-              </Text>
-            </View>
+      {/* Upper Overlay: Greeting + Energy Pill */}
+      <View style={styles.topOverlay}>
+        <View style={styles.greetingCol}>
+          <Text style={[styles.greetingPrefix, { fontSize: 19 * fontScale }]}>
+            {greetingMeta.prefix}
+          </Text>
+          <Text
+            style={[styles.greetingName, { fontSize: 28 * fontScale }]}
+            numberOfLines={1}
+          >
+            {greetingMeta.name}
+          </Text>
+          {!isAiReady && (
             <Pressable
-              onPress={() => setActiveRoute('Orb')}
-              style={styles.heroOrbMini}
+              onPress={() => openSettings('Personal')}
+              style={styles.keyPill}
             >
-              <Sparkles size={20} color="#FFFFFF" />
+              <KeyRound size={12} color="#FFFFFF" />
+              <Text style={styles.keyPillText}>Set API Key</Text>
+            </Pressable>
+          )}
+        </View>
+
+        <Pressable
+          onPress={handleHeartPress}
+          style={[styles.energyCard, HasiShadows.card]}
+          accessibilityLabel="Energy level and toggle voice"
+        >
+          <Zap size={16} color="#F59E0B" fill="#F59E0B" />
+          <View style={styles.energyTextWrap}>
+            <Text style={styles.energyNum}>{energyValue}</Text>
+            <Text style={styles.energyLabel}>Energy</Text>
+          </View>
+        </Pressable>
+      </View>
+
+      {/* Center transparent area so full-screen Hasi photo stays clearly visible */}
+      <View style={styles.centerStage} pointerEvents="box-none" />
+
+      {/* Bottom Interactive Dock */}
+      <View style={styles.bottomDock}>
+        {/* Dismissible Error Banner */}
+        {!!liveError && (
+          <View style={styles.liveErrorBox}>
+            <Text style={styles.liveErrorText} numberOfLines={2}>
+              {liveError}
+            </Text>
+            <Pressable onPress={dismissLiveError} style={styles.liveErrorBtn}>
+              <Text style={styles.liveErrorBtnText}>OK</Text>
             </Pressable>
           </View>
+        )}
 
-          <View style={styles.statusRow}>
-            <View
-              style={[
-                styles.statusBadge,
-                {
-                  backgroundColor: isAiReady
-                    ? HasiColors.successBg
-                    : HasiColors.warningBg,
-                },
-              ]}
+        {!!wakeFeedback && <Text style={styles.wakeWarn}>{wakeFeedback}</Text>}
+
+        {/* Compact Voice Controls Row (Heart + Mute + Hey Hasi) */}
+        <View style={styles.voiceBar}>
+          <Animated.View style={{ transform: [{ scale: heartScale }] }}>
+            <Pressable
+              onPress={handleHeartPress}
+              style={[styles.miniHeartWrap, HasiShadows.glow]}
+              accessibilityLabel="Tap heart to talk, interrupt, or stop Hasi"
             >
-              <View
-                style={[
-                  styles.statusDot,
-                  {
-                    backgroundColor: isAiReady
-                      ? HasiColors.success
-                      : HasiColors.warning,
-                  },
-                ]}
-              />
-              <Text
-                style={[
-                  styles.statusBadgeText,
-                  {
-                    color: isAiReady ? HasiColors.success : HasiColors.warning,
-                  },
-                ]}
+              <LinearGradient
+                colors={heartGradient}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={styles.miniHeartBtn}
               >
-                {isAiReady
-                  ? `Status: ${
-                      liveState === 'connected'
-                        ? 'Live Voice Connected'
-                        : 'Gemini 3.8 Live Active'
-                    }`
-                  : 'Status: API Key Not Configured'}
-              </Text>
-            </View>
+                <Heart size={16} color="#FFFFFF" fill="#FFFFFF" />
+              </LinearGradient>
+            </Pressable>
+          </Animated.View>
 
-            {!isAiReady && (
-              <Pressable
-                onPress={() => openSettings('Personal')}
-                style={styles.keyFixBtn}
-              >
-                <KeyRound size={13} color="#FFFFFF" />
-                <Text style={styles.keyFixText}>Set Key</Text>
-              </Pressable>
+          <Pressable onPress={handleHeartPress} style={{ flex: 1 }}>
+            <Text style={styles.voiceBarText} numberOfLines={1}>
+              {liveStatus === 'standby'
+                ? 'Say "Hey Hasi" or tap ♥'
+                : liveStatus === 'connecting'
+                ? 'Connecting…'
+                : liveStatus === 'listening'
+                ? isMuted
+                  ? 'Muted'
+                  : 'Listening… (tap ♥ stop)'
+                : liveStatus === 'thinking'
+                ? 'Thinking…'
+                : liveStatus === 'speaking'
+                ? 'Speaking… (tap ♥ interrupt)'
+                : isAiReady
+                ? 'Tap ♥ to talk'
+                : 'Set Key to talk'}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            disabled={!isServiceActive}
+            onPress={toggleMute}
+            style={[
+              styles.smallControlBtn,
+              !isServiceActive && { opacity: 0.45 },
+              isMuted && styles.smallControlBtnActive,
+            ]}
+          >
+            {isMuted ? (
+              <MicOff size={13} color="#FFFFFF" />
+            ) : (
+              <Mic size={13} color={HasiColors.deepPurple} />
             )}
-          </View>
-        </GlassCard>
+          </Pressable>
 
-        {/* Gaane / Padhai / Journal Cards */}
-        <Text style={styles.sectionTitle}>Daily Spaces</Text>
+          <View style={styles.wakeMiniWrap}>
+            <Text style={styles.wakeMiniText}>Hey Hasi</Text>
+            <Switch
+              value={settings.advanced.behaviour.wakeEnabled}
+              onValueChange={handleToggleWake}
+              trackColor={{ false: '#E2D4EC', true: HasiColors.hotPinkLight }}
+              thumbColor={
+                settings.advanced.behaviour.wakeEnabled
+                  ? HasiColors.hotPink
+                  : '#FFFFFF'
+              }
+            />
+          </View>
+        </View>
+
+        {/* Row 1: Gaane / Padhai / Journal */}
         <View style={styles.rowThree}>
           <Pressable
             onPress={() => setActiveSheet('gaane')}
             style={({ pressed }) => [
-              styles.spaceCardWrap,
+              styles.pillCard,
+              HasiShadows.card,
               pressed && { opacity: 0.88 },
             ]}
           >
-            <GlassCard style={styles.spaceCard}>
-              <View style={[styles.spaceIcon, { backgroundColor: '#FFE0F2' }]}>
-                <Music size={20} color={HasiColors.hotPink} />
-              </View>
-              <Text style={styles.spaceTitle}>Gaane</Text>
-              <Text style={styles.spaceDesc} numberOfLines={2}>
-                {settings.personal.favoriteSong || 'Music & Vibes'}
-              </Text>
-            </GlassCard>
+            <Music size={15} color={HasiColors.deepPurple} />
+            <Text style={styles.pillTitle}>Gaane</Text>
           </Pressable>
 
           <Pressable
             onPress={() => setActiveSheet('padhai')}
             style={({ pressed }) => [
-              styles.spaceCardWrap,
+              styles.pillCard,
+              HasiShadows.card,
               pressed && { opacity: 0.88 },
             ]}
           >
-            <GlassCard style={styles.spaceCard}>
-              <View style={[styles.spaceIcon, { backgroundColor: '#ECE0FF' }]}>
-                <BookOpen size={20} color={HasiColors.deepPurple} />
-              </View>
-              <Text style={styles.spaceTitle}>Padhai</Text>
-              <Text style={styles.spaceDesc} numberOfLines={2}>
-                Study & Docs Q&A
-              </Text>
-            </GlassCard>
+            <BookOpen size={15} color={HasiColors.deepPurple} />
+            <Text style={styles.pillTitle}>Padhai</Text>
           </Pressable>
 
           <Pressable
             onPress={() => setActiveSheet('journal')}
             style={({ pressed }) => [
-              styles.spaceCardWrap,
+              styles.pillCard,
+              HasiShadows.card,
               pressed && { opacity: 0.88 },
             ]}
           >
-            <GlassCard style={styles.spaceCard}>
-              <View style={[styles.spaceIcon, { backgroundColor: '#FFE5EC' }]}>
-                <NotebookPen size={20} color="#E11D48" />
-              </View>
-              <Text style={styles.spaceTitle}>Journal</Text>
-              <Text style={styles.spaceDesc} numberOfLines={2}>
-                {journal.length} entries saved
-              </Text>
-            </GlassCard>
+            <NotebookPen size={15} color={HasiColors.deepPurple} />
+            <Text style={styles.pillTitle}>Journal</Text>
           </Pressable>
         </View>
 
-        {/* Weather / Date / Mood Cards */}
-        <Text style={styles.sectionTitle}>Today at a Glance</Text>
+        {/* Row 2: Mausam / Aaj / Mood */}
         <View style={styles.rowThree}>
-          <Pressable onPress={handleWeatherTap} style={styles.spaceCardWrap}>
-            <GlassCard style={styles.infoCard}>
+          <Pressable
+            onPress={handleWeatherTap}
+            style={[styles.glanceCard, HasiShadows.card]}
+          >
+            <View style={styles.glanceHeader}>
               {weatherLoading ? (
-                <ActivityIndicator size="small" color="#F59E0B" />
+                <ActivityIndicator size="small" color={HasiColors.deepPurple} />
               ) : (
-                <CloudSun size={20} color="#F59E0B" />
+                <CloudSun size={14} color={HasiColors.deepPurple} />
               )}
-              <Text style={styles.infoLabel}>Weather</Text>
-              <Text style={styles.infoValue}>
-                {weather ? `${weather.tempC}°C` : 'Tap GPS'}
-              </Text>
-              <Text style={styles.infoHint} numberOfLines={1}>
-                {weather ? `${weather.condition} • ${weather.city}` : 'Live Forecast'}
-              </Text>
-            </GlassCard>
-          </Pressable>
-
-          <GlassCard style={styles.infoCard}>
-            <Calendar size={20} color={HasiColors.hotPink} />
-            <Text style={styles.infoLabel}>Date</Text>
-            <Text style={styles.infoValue}>{dateInfo.date}</Text>
-            <Text style={styles.infoHint}>{dateInfo.day}</Text>
-          </GlassCard>
-
-          <Pressable onPress={cycleMood} style={styles.spaceCardWrap}>
-            <GlassCard style={styles.infoCard}>
-              <Smile size={20} color={currentMoodMeta.color} />
-              <Text style={styles.infoLabel}>Mood</Text>
-              <Text style={styles.infoValue}>
-                {currentMoodMeta.emoji} {mood}
-              </Text>
-              <Text style={styles.infoHint}>Tap to change</Text>
-            </GlassCard>
-          </Pressable>
-        </View>
-
-        {/* Phone Control & Safety Actions */}
-        <Text style={styles.sectionTitle}>Phone Control & Quick Actions</Text>
-        <View style={styles.actionsGrid}>
-          <Pressable
-            onPress={() => {
-              setPhoneFeedback('');
-              setActiveSheet('phone');
-            }}
-            style={styles.actionPill}
-          >
-            <Phone size={15} color={HasiColors.hotPink} />
-            <Text style={styles.actionPillText}>Call / SMS</Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() =>
-              executePlayMusic(
-                settings.personal.musicApp,
-                settings.personal.favoriteSong,
-                settings.permissions
-              )
-            }
-            style={styles.actionPill}
-          >
-            <Music size={15} color={HasiColors.deepPurple} />
-            <Text style={styles.actionPillText}>Play Music</Text>
-          </Pressable>
-
-          {settings.advanced.safety.emergencySos && (
-            <Pressable
-              onPress={async () => {
-                const msg = await triggerSosNow();
-                setPhoneFeedback(msg);
-                setActiveSheet('phone');
-              }}
-              style={[styles.actionPill, { borderColor: HasiColors.error }]}
-            >
-              <AlertTriangle size={15} color={HasiColors.error} />
-              <Text style={[styles.actionPillText, { color: HasiColors.error }]}>
-                SOS
-              </Text>
-            </Pressable>
-          )}
-        </View>
-
-        {/* Quick Shortcuts */}
-        <GlassCard style={styles.quickActionBanner}>
-          <View style={styles.quickBannerLeft}>
-            <Heart size={18} color={HasiColors.hotPink} />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.bannerTitle}>Document Q&A & Live Voice</Text>
-              <Text style={styles.bannerSub}>
-                {documents.filter((d) => d.selectedForQA).length} document(s) active for Q&A
-              </Text>
+              <Text style={styles.glanceLabel}>Mausam</Text>
             </View>
-          </View>
-          <PinkButton
-            label="Open Docs"
-            variant="soft"
-            onPress={() => setActiveRoute('Documents')}
-          />
-        </GlassCard>
-      </ScrollView>
+            <Text style={styles.glanceValue} numberOfLines={1}>
+              {weather ? `${weather.tempC}°C` : '—'}
+            </Text>
+            <Text style={styles.glanceSub} numberOfLines={1}>
+              {weather ? weather.condition : 'Tap GPS'}
+            </Text>
+          </Pressable>
 
-      {/* Home Chat Input Bar */}
-      <View style={styles.inputBarWrap}>
-        <GlassCard strong style={styles.inputBar}>
+          <Pressable
+            onPress={() => setActiveSheet('journal')}
+            style={[styles.glanceCard, HasiShadows.card]}
+          >
+            <View style={styles.glanceHeader}>
+              <Calendar size={14} color={HasiColors.deepPurple} />
+              <Text style={styles.glanceLabel}>Aaj</Text>
+            </View>
+            <Text style={styles.glanceValue}>{dateInfo.dayNum}</Text>
+            <Text style={styles.glanceSub} numberOfLines={1}>
+              {dateInfo.sub}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={cycleMood}
+            style={[styles.glanceCard, HasiShadows.card]}
+          >
+            <View style={styles.glanceHeader}>
+              <Heart size={14} color={HasiColors.hotPink} fill={HasiColors.hotPink} />
+              <Text style={styles.glanceLabel}>Mood</Text>
+            </View>
+            <Text style={styles.glanceValue} numberOfLines={1}>
+              {currentMoodMeta.emoji} {mood}
+            </Text>
+            <Text style={styles.glanceSub} numberOfLines={1}>
+              Sab badhiya
+            </Text>
+          </Pressable>
+        </View>
+
+        {/* Row 3: Chat Input Bar with Paperclip + Send */}
+        <View style={[styles.inputBar, HasiShadows.card]}>
+          <Pressable
+            onPress={() => setActiveSheet('attach')}
+            style={styles.attachBtn}
+            accessibilityLabel="Attach photo, document, or phone action"
+          >
+            <Paperclip size={18} color={HasiColors.textSecondary} />
+          </Pressable>
+
           <TextInput
             value={quickInput}
             onChangeText={setQuickInput}
-            placeholder="Ask Hasi or say 'Call Mom', 'Play music'..."
+            placeholder="Hasi se kuch bhi poochho..."
             placeholderTextColor={HasiColors.textMuted}
             style={styles.textInput}
             onSubmitEditing={
@@ -399,13 +523,7 @@ export const HomeScreen: React.FC = () => {
                 : undefined
             }
           />
-          <Pressable
-            onPress={() => setActiveRoute('Orb')}
-            style={styles.micPill}
-            accessibilityLabel="Open Live Voice Orb"
-          >
-            <Mic size={18} color={HasiColors.hotPink} />
-          </Pressable>
+
           <Pressable
             onPress={handleQuickSend}
             style={styles.sendPill}
@@ -413,10 +531,10 @@ export const HomeScreen: React.FC = () => {
           >
             <Send size={16} color="#FFFFFF" />
           </Pressable>
-        </GlassCard>
+        </View>
       </View>
 
-      {/* Interactive Modal Sheets for Gaane / Padhai / Journal / Phone Control */}
+      {/* Interactive Modal Sheets */}
       <Modal
         visible={activeSheet !== null}
         transparent
@@ -433,6 +551,8 @@ export const HomeScreen: React.FC = () => {
                   ? '📚 Padhai • Study Buddy'
                   : activeSheet === 'phone'
                   ? '📱 Phone Control (Calls & SMS)'
+                  : activeSheet === 'attach'
+                  ? '📎 Send File or Quick Action'
                   : '📔 Personal Journal'}
               </Text>
               <Pressable
@@ -442,6 +562,52 @@ export const HomeScreen: React.FC = () => {
                 <X size={18} color={HasiColors.deepPurple} />
               </Pressable>
             </View>
+
+            {activeSheet === 'attach' && (
+              <View style={{ gap: 10 }}>
+                <PinkButton
+                  label="Scan with Camera (Instant Explain)"
+                  onPress={handleCameraScanAndAsk}
+                  icon={<Camera size={16} color="#FFFFFF" />}
+                />
+                <PinkButton
+                  label="Pick Photo to Ask Hasi"
+                  variant="soft"
+                  onPress={handlePickPhotoAndAsk}
+                  icon={<ImagePlus size={16} color={HasiColors.deepPurple} />}
+                />
+                <PinkButton
+                  label="Upload / Ask Documents (PDF/TXT/DOC)"
+                  variant="soft"
+                  onPress={() => {
+                    setActiveSheet(null);
+                    setActiveRoute('Documents');
+                  }}
+                  icon={<FileText size={16} color={HasiColors.deepPurple} />}
+                />
+                <PinkButton
+                  label="Phone Call / Send SMS"
+                  variant="outline"
+                  onPress={() => {
+                    setPhoneFeedback('');
+                    setActiveSheet('phone');
+                  }}
+                  icon={<Phone size={16} color={HasiColors.hotPink} />}
+                />
+                {settings.advanced.safety.emergencySos && (
+                  <PinkButton
+                    label="Trigger Emergency SOS"
+                    variant="outline"
+                    onPress={async () => {
+                      const msg = await triggerSosNow();
+                      setPhoneFeedback(msg);
+                      setActiveSheet('phone');
+                    }}
+                    icon={<AlertTriangle size={16} color={HasiColors.error} />}
+                  />
+                )}
+              </View>
+            )}
 
             {activeSheet === 'gaane' && (
               <View style={{ gap: 10 }}>
@@ -611,210 +777,259 @@ export const HomeScreen: React.FC = () => {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-  },
-  scrollContent: {
-    paddingHorizontal: 14,
-    paddingBottom: 14,
-    gap: 12,
-  },
-  heroCard: {
-    gap: 12,
-  },
-  heroTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  greeting: {
-    fontSize: 21,
-    fontWeight: '800',
-    color: HasiColors.deepPurple,
-    fontFamily: HasiTypography.roundedBold,
-  },
-  subGreeting: {
-    marginTop: 4,
-    fontSize: 13,
-    color: HasiColors.textSecondary,
-    fontFamily: HasiTypography.roundedRegular,
-    lineHeight: 18,
-  },
-  heroOrbMini: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    backgroundColor: HasiColors.hotPink,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  statusRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
-    flexWrap: 'wrap',
+    paddingHorizontal: 14,
+    paddingBottom: 6,
   },
-  statusBadge: {
+  topOverlay: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: HasiRadii.pill,
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    paddingTop: 2,
+    gap: 10,
   },
-  statusDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+  greetingCol: {
+    flex: 1,
   },
-  statusBadgeText: {
-    fontSize: 12,
+  greetingPrefix: {
     fontWeight: '700',
+    color: '#2D1640',
     fontFamily: HasiTypography.roundedBold,
+    textShadowColor: 'rgba(255,255,255,0.85)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
   },
-  keyFixBtn: {
+  greetingName: {
+    fontWeight: '900',
+    color: '#1B254B',
+    fontFamily: HasiTypography.roundedBold,
+    textShadowColor: 'rgba(255,255,255,0.9)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 6,
+  },
+  keyPill: {
+    alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
+    marginTop: 6,
     backgroundColor: HasiColors.hotPink,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: HasiRadii.pill,
   },
-  keyFixText: {
+  keyPillText: {
     color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  sectionTitle: {
-    fontSize: 14,
+    fontSize: 11.5,
     fontWeight: '800',
-    color: HasiColors.deepPurple,
-    marginLeft: 4,
-    fontFamily: HasiTypography.roundedBold,
   },
-  rowThree: {
+  energyCard: {
     flexDirection: 'row',
-    gap: 10,
-  },
-  spaceCardWrap: {
-    flex: 1,
-  },
-  spaceCard: {
-    flex: 1,
     alignItems: 'center',
-    padding: 12,
-    gap: 6,
+    gap: 8,
+    backgroundColor: 'rgba(255, 255, 255, 0.86)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.95)',
+    borderRadius: 18,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
   },
-  spaceIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 14,
+  energyTextWrap: {
+    alignItems: 'center',
+  },
+  energyNum: {
+    fontSize: 15,
+    fontWeight: '900',
+    color: '#1B254B',
+  },
+  energyLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: HasiColors.textSecondary,
+  },
+  centerStage: {
+    flex: 1,
+  },
+  bottomDock: {
+    gap: 8,
+  },
+  voiceBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(255, 255, 255, 0.84)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.95)',
+    borderRadius: HasiRadii.pill,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  miniHeartWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    overflow: 'hidden',
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+  },
+  miniHeartBtn: {
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  spaceTitle: {
-    fontSize: 14,
+  voiceBarText: {
+    fontSize: 12,
     fontWeight: '800',
     color: HasiColors.deepPurple,
-    fontFamily: HasiTypography.roundedBold,
   },
-  spaceDesc: {
-    fontSize: 11,
-    color: HasiColors.textMuted,
-    textAlign: 'center',
-    fontFamily: HasiTypography.roundedRegular,
-  },
-  infoCard: {
-    flex: 1,
+  smallControlBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(233, 30, 140, 0.1)',
     alignItems: 'center',
-    padding: 12,
-    gap: 3,
+    justifyContent: 'center',
   },
-  infoLabel: {
+  smallControlBtnActive: {
+    backgroundColor: HasiColors.hotPink,
+  },
+  wakeMiniWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  wakeMiniText: {
     fontSize: 11,
     fontWeight: '700',
-    color: HasiColors.textMuted,
-  },
-  infoValue: {
-    fontSize: 14.5,
-    fontWeight: '800',
     color: HasiColors.deepPurple,
-    textAlign: 'center',
   },
-  infoHint: {
-    fontSize: 10.5,
-    color: HasiColors.textSecondary,
-    textAlign: 'center',
+  wakeWarn: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: HasiColors.warning,
+    backgroundColor: 'rgba(255,255,255,0.88)',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: HasiRadii.sm,
   },
-  actionsGrid: {
+  liveErrorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(255, 235, 238, 0.95)',
+    borderRadius: HasiRadii.md,
+    padding: 8,
+  },
+  liveErrorText: {
+    flex: 1,
+    fontSize: 11.5,
+    color: HasiColors.error,
+    fontWeight: '700',
+  },
+  liveErrorBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: HasiRadii.pill,
+    backgroundColor: HasiColors.error,
+  },
+  liveErrorBtnText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  liveCaptionBox: {
+    backgroundColor: 'rgba(255,255,255,0.88)',
+    borderRadius: HasiRadii.md,
+    padding: 8,
+    gap: 2,
+  },
+  captionUser: {
+    fontSize: 12,
+    color: HasiColors.textPrimary,
+  },
+  captionHasi: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: HasiColors.deepPurple,
+  },
+  rowThree: {
     flexDirection: 'row',
     gap: 8,
-    flexWrap: 'wrap',
   },
-  actionPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: 'rgba(255,255,255,0.82)',
-    borderWidth: 1,
-    borderColor: HasiColors.glassBorder,
-    borderRadius: HasiRadii.pill,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-  },
-  actionPillText: {
-    fontSize: 12.5,
-    fontWeight: '800',
-    color: HasiColors.deepPurple,
-  },
-  quickActionBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  quickBannerLeft: {
+  pillCard: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(255, 255, 255, 0.88)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.96)',
+    borderRadius: HasiRadii.pill,
+    paddingVertical: 11,
+    paddingHorizontal: 8,
   },
-  bannerTitle: {
+  pillTitle: {
     fontSize: 13.5,
     fontWeight: '800',
-    color: HasiColors.deepPurple,
+    color: '#1B254B',
+    fontFamily: HasiTypography.roundedBold,
   },
-  bannerSub: {
+  glanceCard: {
+    flex: 1,
+    backgroundColor: 'rgba(255, 255, 255, 0.86)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.96)',
+    borderRadius: 20,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    gap: 3,
+  },
+  glanceHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  glanceLabel: {
     fontSize: 11.5,
-    color: HasiColors.textMuted,
+    fontWeight: '700',
+    color: HasiColors.textSecondary,
   },
-  inputBarWrap: {
-    paddingHorizontal: 14,
-    paddingBottom: 6,
+  glanceValue: {
+    fontSize: 17,
+    fontWeight: '900',
+    color: '#1B254B',
+    fontFamily: HasiTypography.roundedBold,
+  },
+  glanceSub: {
+    fontSize: 11,
+    color: HasiColors.textMuted,
+    fontWeight: '600',
   },
   inputBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 6,
-    paddingHorizontal: 10,
+    backgroundColor: 'rgba(255, 255, 255, 0.9)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.96)',
     borderRadius: HasiRadii.pill,
-    gap: 8,
+    paddingVertical: 5,
+    paddingHorizontal: 8,
+    gap: 6,
+  },
+  attachBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   textInput: {
     flex: 1,
     fontSize: 14,
     color: HasiColors.textPrimary,
     paddingVertical: 6,
-    paddingHorizontal: 6,
     fontFamily: HasiTypography.roundedRegular,
-  },
-  micPill: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: 'rgba(233, 30, 140, 0.1)',
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   sendPill: {
     width: 36,

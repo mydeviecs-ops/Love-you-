@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import {
   Animated,
+  Image,
   Modal,
   Platform,
   Pressable,
@@ -9,6 +10,8 @@ import {
   Text,
   View,
 } from 'react-native';
+
+const HASI_AVATAR = require('../../assets/icon.png');
 import {
   FileText,
   Gamepad2,
@@ -23,6 +26,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { useApp } from '../context/AppContext';
+import { triggerHapticTap } from '../services/phoneControlService';
 import { HasiColors, HasiRadii, HasiShadows, HasiTypography } from '../theme/theme';
 import { ActiveRoute, SettingsTab } from '../types/app';
 
@@ -109,6 +113,7 @@ export const DrawerMenu: React.FC = () => {
     openSettings,
     settings,
     isAiReady,
+    recordUserActivity,
   } = useApp();
 
   const slideX = useRef(new Animated.Value(-300)).current;
@@ -122,6 +127,8 @@ export const DrawerMenu: React.FC = () => {
   }, [drawerOpen, slideX]);
 
   const navigateTo = (route: ActiveRoute) => {
+    recordUserActivity();
+    triggerHapticTap(settings.advanced.typing.typingFeedback);
     setActiveRoute(route);
     setDrawerOpen(false);
   };
@@ -148,7 +155,7 @@ export const DrawerMenu: React.FC = () => {
         >
           <View style={styles.drawerHeader}>
             <View style={styles.avatarCircle}>
-              <Sparkles size={22} color="#FFFFFF" />
+              <Image source={HASI_AVATAR} style={styles.avatarImg} />
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.userName}>
@@ -215,7 +222,11 @@ export const DrawerMenu: React.FC = () => {
             {SETTINGS_SHORTCUTS.map((sc) => (
               <Pressable
                 key={sc.tab}
-                onPress={() => openSettings(sc.tab)}
+                onPress={() => {
+                  recordUserActivity();
+                  triggerHapticTap(settings.advanced.typing.typingFeedback);
+                  openSettings(sc.tab);
+                }}
                 style={({ pressed }) => [
                   styles.navRow,
                   pressed && { opacity: 0.8 },
@@ -263,12 +274,19 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   avatarCircle: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 46,
+    height: 46,
+    borderRadius: 23,
     backgroundColor: HasiColors.hotPink,
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  avatarImg: {
+    width: '100%',
+    height: '100%',
   },
   userName: {
     fontSize: 16,
