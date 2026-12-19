@@ -53,15 +53,19 @@ import {
 import { useApp } from '../context/AppContext';
 import { GlassCard, PinkButton } from '../components/GlassCard';
 import { VoiceGuardianCard } from '../components/VoiceGuardianCard';
+import * as LocalAuthentication from 'expo-local-authentication';
 import {
   ALL_GEMINI_VOICES,
+  previewGeminiVoice,
   VOICE_CATALOG,
 } from '../services/geminiLiveService';
+import { audioStreamService } from '../services/audioStreamService';
 import { openSystemAppSettings } from '../services/permissionsService';
-import { speakHindiNative } from '../services/nativeHasiBridge';
+import { speakHindiNative, speakWithLangNative } from '../services/nativeHasiBridge';
 import { HasiColors, HasiRadii } from '../theme/theme';
 import {
   AdvancedSettings,
+  GeminiVoiceName,
   PermissionKey,
   PersonalSettings,
   SettingsTab,
@@ -224,6 +228,10 @@ export const SettingsScreen: React.FC = () => {
   const [permFeedback, setPermFeedback] = useState('');
   const [sosFeedback, setSosFeedback] = useState('');
   const [songSavedFeedback, setSongSavedFeedback] = useState('');
+  const [previewingVoice, setPreviewingVoice] = useState<GeminiVoiceName | null>(null);
+  const [voicePreviewMsg, setVoicePreviewMsg] = useState('');
+  const [faceLockFeedback, setFaceLockFeedback] = useState('');
+  const [faceLockBusy, setFaceLockBusy] = useState(false);
 
   useEffect(() => {
     setApiKeyDraft(settings.personal.geminiApiKey);
@@ -247,8 +255,97 @@ export const SettingsScreen: React.FC = () => {
     }
   };
 
+  const handlePreviewVoice = async (voice: GeminiVoiceName, style: string) => {
+    updateAdvancedSettings((prev) => ({
+      ...prev,
+      behaviour: {
+        ...prev.behaviour,
+        characterRole: 'girlfriend',
+        voiceName: voice,
+      },
+    }));
+    setPreviewingVoice(voice);
+    setVoicePreviewMsg(`Playing preview for ${voice} (${style})...`);
+    try {
+      const apiKey = settings.personal.geminiApiKey.trim();
+      let playedLive = false;
+      if (apiKey) {
+        playedLive = await previewGeminiVoice({
+          apiKey,
+          voiceName: voice,
+          onAudioChunk: (b64) => {
+            try {
+              audioStreamService.enqueuePcm24k(b64);
+            } catch {
+              // ignore chunk errors
+            }
+          },
+        });
+      }
+      if (!playedLive) {
+        await speakWithLangNative(
+          `Hi jaanu, main ${voice} hoon. Meri awaaz kaisi lag rahi hai?`,
+          'hi'
+        );
+        setVoicePreviewMsg(
+          apiKey
+            ? `${voice} selected • Offline fallback preview played.`
+            : `${voice} selected • Sample voice played (add Gemini API key for live AI voice preview).`
+        );
+      } else {
+        setVoicePreviewMsg(`${voice} selected & previewed live!`);
+      }
+    } catch {
+      setVoicePreviewMsg(`${voice} selected.`);
+    } finally {
+      setPreviewingVoice((curr) => (curr === voice ? null : curr));
+    }
+  };
+
+  const handleScanFaceLock = async () => {
+    setFaceLockBusy(true);
+    setFaceLockFeedback('Opening Face / Biometric Scanner...');
+    try {
+      const hasHardware = await LocalAuthentication.hasHardwareAsync();
+      if (!hasHardware) {
+        setFaceLockFeedback('Biometric / Face hardware not available on this device.');
+        return;
+      }
+      const isEnrolled = await LocalAuthentication.isEnrolledAsync();
+      if (!isEnrolled) {
+        setFaceLockFeedback(
+          'No Face or Fingerprint enrolled in Android Settings yet. Please set up Face Unlock in phone Settings first.'
+        );
+        return;
+      }
+      const res = await LocalAuthentication.authenticateAsync({
+        promptMessage: 'Scan Face to enable/verify Face Lock',
+        fallbackLabel: 'Use Device Lock',
+        cancelLabel: 'Cancel',
+        disableDeviceFallback: false,
+      });
+      if (res.success) {
+        updateAdvancedSettings((prev) => ({
+          ...prev,
+          safety: {
+            ...prev.safety,
+            faceChehre: true,
+            faceEnrolled: true,
+          },
+        }));
+        setFaceLockFeedback('Face verified & Face Lock enabled successfully!');
+      } else {
+        setFaceLockFeedback('Scan cancelled or not matched. Please try again.');
+      }
+    } catch {
+      setFaceLockFeedback('Could not start scanner. Check device security settings.');
+    } finally {
+      setFaceLockBusy(false);
+    }
+  };
+
   const [expandedSection, setExpandedSection] = useState<
-    SettingsTab | 'VoiceGuardian' | 'VoiceChange' | 'Memory' | 'About' | null
+    SettingsTab | 'VoiceGuardian' | 'VoiceChange' | 'FaceLock' | 'Memory' | 'About' | null
   >(settingsTab);
   const [expandedAdvSub, setExpandedAdvSub] = useState<
     null | 'theme' | 'behaviour' | 'features' | 'wake' | 'keepalive' | 'safety'
@@ -258,7 +355,9 @@ export const SettingsScreen: React.FC = () => {
     setExpandedSection(settingsTab);
   }, [settingsTab]);
 
-  const toggleSection = (tab: SettingsTab | 'VoiceGuardian' | 'VoiceChange' | 'Memory' | 'About') => {
+  const toggleSection = (
+    tab: SettingsTab | 'VoiceGuardian' | 'VoiceChange' | 'FaceLock' | 'Memory' | 'About'
+  ) => {
     if (expandedSection === tab) {
       setExpandedSection(null);
     } else {
@@ -716,65 +815,50 @@ export const SettingsScreen: React.FC = () => {
                 </Text>
               </View>
 
-              <Text style={styles.fieldLabel}>Character Mode</Text>
+              <Text style={styles.fieldLabel}>Character Mode (Fixed)</Text>
               <View style={styles.chipsRow}>
-                {[
-                  { key: 'girlfriend' as const, label: 'Girlfriend • Hasi (Female)', voice: 'Aoede' as const },
-                  { key: 'friend' as const, label: 'Friend • Minarul (Male)', voice: 'Puck' as const },
-                  { key: 'assistant' as const, label: 'Assistant • Hasi (Female)', voice: 'Kore' as const },
-                ].map((c) => {
-                  const active = settings.advanced.behaviour.characterRole === c.key;
-                  return (
-                    <Pressable
-                      key={c.key}
-                      onPress={() =>
-                        updateAdvancedSettings((prev) => ({
-                          ...prev,
-                          behaviour: {
-                            ...prev.behaviour,
-                            characterRole: c.key,
-                            voiceName: c.voice,
-                          },
-                        }))
-                      }
-                      style={[styles.chip, active && styles.chipActive]}
-                    >
-                      <Text
-                        style={[styles.chipText, active && { color: '#FFFFFF' }]}
-                      >
-                        {c.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
+                <Pressable
+                  onPress={() =>
+                    updateAdvancedSettings((prev) => ({
+                      ...prev,
+                      behaviour: {
+                        ...prev.behaviour,
+                        characterRole: 'girlfriend',
+                        voiceName: ALL_GEMINI_VOICES.includes(prev.behaviour.voiceName)
+                          ? prev.behaviour.voiceName
+                          : 'Aoede',
+                      },
+                    }))
+                  }
+                  style={[styles.chip, styles.chipActive]}
+                >
+                  <Text style={[styles.chipText, { color: '#FFFFFF' }]}>
+                    💖 Girlfriend Mode • Hasi (Female Only)
+                  </Text>
+                </Pressable>
               </View>
 
-              <Text style={styles.fieldLabel}>Gemini 3.8 Live Voice</Text>
+              <Text style={styles.fieldLabel}>Gemini 3.8 Live Voice (12 Cute Female Voices)</Text>
               <View style={styles.chipsRow}>
-                {ALL_GEMINI_VOICES.map((v) => {
-                  const active = settings.advanced.behaviour.voiceName === v;
+                {VOICE_CATALOG.map((v) => {
+                  const active = settings.advanced.behaviour.voiceName === v.name;
                   return (
                     <Pressable
-                      key={v}
-                      onPress={() =>
-                        updateAdvancedSettings((prev) => ({
-                          ...prev,
-                          behaviour: { ...prev.behaviour, voiceName: v },
-                        }))
-                      }
+                      key={v.name}
+                      onPress={() => handlePreviewVoice(v.name, v.style)}
                       style={[styles.chip, active && styles.chipActive]}
                     >
                       <Text
                         style={[styles.chipText, active && { color: '#FFFFFF' }]}
                       >
-                        {v}
+                        ♀ {v.name}
                       </Text>
                     </Pressable>
                   );
                 })}
               </View>
               <Text style={styles.hintText}>
-                New voice takes effect from the next live session.
+                Girlfriend Mode is always active with cute female-only voices. Tap any card in Voice Change below to preview & select.
               </Text>
 
               <Text style={styles.fieldLabel}>Language Style</Text>
@@ -1682,7 +1766,7 @@ export const SettingsScreen: React.FC = () => {
           </View>
         )}
 
-        {/* 4C. VOICE CHANGE CARD (10 VOICES: FEMALE & MALE) */}
+        {/* 4C. VOICE CHANGE CARD (12 CUTE FEMALE VOICES ONLY) */}
         <Pressable
           onPress={() => toggleSection('VoiceChange')}
           style={[
@@ -1694,9 +1778,9 @@ export const SettingsScreen: React.FC = () => {
             <Volume2 size={19} color={HasiColors.hotPink} />
           </View>
           <View style={{ flex: 1 }}>
-            <Text style={styles.sectionTitle}>Voice Change</Text>
+            <Text style={styles.sectionTitle}>Voice Change (Female Only)</Text>
             <Text style={styles.sectionSub} numberOfLines={1}>
-              10 Male & Female Voices • Active: {settings.advanced.behaviour.voiceName}
+              12 Cute Female Voices • Tap to Preview & Select
             </Text>
           </View>
           <View style={styles.sectionBadge}>
@@ -1714,56 +1798,213 @@ export const SettingsScreen: React.FC = () => {
         {expandedSection === 'VoiceChange' && (
           <View style={styles.sectionBody}>
             <GlassCard strong style={styles.card}>
-              <Text style={styles.cardTitle}>Voice Change (10 Voices)</Text>
+              <Text style={styles.cardTitle}>
+                12 Cute Female Voices (Girlfriend Mode)
+              </Text>
               <Text style={styles.hintText}>
-                Choose any Male or Female voice below. Your selected voice applies to your next Live conversation.
+                Tap any voice card below to instantly hear a preview and select it. Male voices are permanently disabled so Hasi always speaks in a sweet female voice.
+              </Text>
+              {!!voicePreviewMsg && (
+                <View
+                  style={[
+                    styles.statusBanner,
+                    { backgroundColor: 'rgba(233,30,140,0.08)' },
+                  ]}
+                >
+                  {previewingVoice ? (
+                    <ActivityIndicator size="small" color={HasiColors.hotPink} />
+                  ) : (
+                    <Volume2 size={15} color={HasiColors.hotPink} />
+                  )}
+                  <Text
+                    style={[
+                      styles.statusBannerText,
+                      { color: HasiColors.deepPurple },
+                    ]}
+                  >
+                    {voicePreviewMsg}
+                  </Text>
+                </View>
+              )}
+
+              <View style={{ gap: 8 }}>
+                {VOICE_CATALOG.map((v) => {
+                  const active = settings.advanced.behaviour.voiceName === v.name;
+                  const playing = previewingVoice === v.name;
+                  return (
+                    <Pressable
+                      key={v.name}
+                      onPress={() => handlePreviewVoice(v.name, v.style)}
+                      style={[
+                        styles.sectionHeaderCard,
+                        { paddingVertical: 12 },
+                        active && styles.sectionHeaderCardActive,
+                      ]}
+                    >
+                      <View
+                        style={[
+                          styles.sectionIconWrap,
+                          active && { backgroundColor: HasiColors.hotPink },
+                        ]}
+                      >
+                        {playing ? (
+                          <ActivityIndicator
+                            size="small"
+                            color={active ? '#FFFFFF' : HasiColors.hotPink}
+                          />
+                        ) : (
+                          <Volume2
+                            size={17}
+                            color={active ? '#FFFFFF' : HasiColors.hotPink}
+                          />
+                        )}
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.sectionTitle}>
+                          ♀ {v.name}
+                        </Text>
+                        <Text style={styles.sectionSub} numberOfLines={1}>
+                          {v.style} • Cute Female Voice
+                        </Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.sectionBadge,
+                          active && { backgroundColor: HasiColors.hotPink },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.sectionBadgeText,
+                            active && { color: '#FFFFFF' },
+                          ]}
+                        >
+                          {playing ? 'Playing...' : active ? 'Selected' : 'Preview'}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </GlassCard>
+          </View>
+        )}
+
+        {/* 4D. FACE LOCK CARD CONTAINER */}
+        <Pressable
+          onPress={() => toggleSection('FaceLock')}
+          style={[
+            styles.sectionHeaderCard,
+            expandedSection === 'FaceLock' && styles.sectionHeaderCardActive,
+          ]}
+        >
+          <View style={styles.sectionIconWrap}>
+            <ScanFace size={19} color={HasiColors.hotPink} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.sectionTitle}>Face Lock</Text>
+            <Text style={styles.sectionSub} numberOfLines={1}>
+              Protect Chat & Memory Vault with Face Scanner
+            </Text>
+          </View>
+          <View
+            style={[
+              styles.sectionBadge,
+              settings.advanced.safety.faceChehre && styles.sectionBadgeOk,
+            ]}
+          >
+            <Text
+              style={[
+                styles.sectionBadgeText,
+                settings.advanced.safety.faceChehre && {
+                  color: HasiColors.success,
+                },
+              ]}
+            >
+              {settings.advanced.safety.faceChehre ? 'Active' : 'Off'}
+            </Text>
+          </View>
+          {expandedSection === 'FaceLock' ? (
+            <ChevronDown size={18} color={HasiColors.deepPurple} />
+          ) : (
+            <ChevronRight size={18} color={HasiColors.textMuted} />
+          )}
+        </Pressable>
+
+        {expandedSection === 'FaceLock' && (
+          <View style={styles.sectionBody}>
+            <GlassCard strong style={styles.card}>
+              <View style={styles.cardHead}>
+                <ScanFace size={19} color={HasiColors.hotPink} />
+                <Text style={styles.cardTitle}>Face Lock (Chat & Memory)</Text>
+              </View>
+              <Text style={styles.hintText}>
+                Enable Face Lock to protect your private Chat and Memory Vault. Uses Android Face / Biometric Scanner with safe device lock fallback.
               </Text>
 
-              <Text style={styles.fieldLabel}>Female Voices (5)</Text>
-              <View style={styles.chipsRow}>
-                {VOICE_CATALOG.filter((v) => v.gender === 'Female').map((v) => {
-                  const active = settings.advanced.behaviour.voiceName === v.name;
-                  return (
-                    <Pressable
-                      key={v.name}
-                      onPress={() =>
-                        updateAdvancedSettings((prev) => ({
-                          ...prev,
-                          behaviour: { ...prev.behaviour, voiceName: v.name },
-                        }))
-                      }
-                      style={[styles.chip, active && styles.chipActive]}
-                    >
-                      <Text style={[styles.chipText, active && { color: '#FFFFFF' }]}>
-                        ♀ {v.name} • {v.style}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
+              <ToggleRow
+                icon={<ScanFace size={16} color={HasiColors.deepPurple} />}
+                label="Enable Face Lock"
+                sub="Master switch for Face / Biometric protection"
+                value={settings.advanced.safety.faceChehre}
+                onToggle={(faceChehre) =>
+                  updateAdvancedSettings((prev) => ({
+                    ...prev,
+                    safety: { ...prev.safety, faceChehre },
+                  }))
+                }
+              />
 
-              <Text style={styles.fieldLabel}>Male Voices (5)</Text>
-              <View style={styles.chipsRow}>
-                {VOICE_CATALOG.filter((v) => v.gender === 'Male').map((v) => {
-                  const active = settings.advanced.behaviour.voiceName === v.name;
-                  return (
-                    <Pressable
-                      key={v.name}
-                      onPress={() =>
-                        updateAdvancedSettings((prev) => ({
-                          ...prev,
-                          behaviour: { ...prev.behaviour, voiceName: v.name },
-                        }))
-                      }
-                      style={[styles.chip, active && styles.chipActive]}
-                    >
-                      <Text style={[styles.chipText, active && { color: '#FFFFFF' }]}>
-                        ♂ {v.name} • {v.style}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
+              <ToggleRow
+                icon={<MessageSquare size={16} color={HasiColors.deepPurple} />}
+                label="Lock Chat"
+                sub="Require Face Scanner before opening Live Chat"
+                value={Boolean(settings.advanced.safety.faceLockChat)}
+                onToggle={(faceLockChat) =>
+                  updateAdvancedSettings((prev) => ({
+                    ...prev,
+                    safety: {
+                      ...prev.safety,
+                      faceLockChat,
+                      faceChehre: faceLockChat ? true : prev.safety.faceChehre,
+                    },
+                  }))
+                }
+              />
+
+              <ToggleRow
+                icon={<Brain size={16} color={HasiColors.deepPurple} />}
+                label="Lock Memory"
+                sub="Require Face Scanner before opening Memory Vault"
+                value={Boolean(settings.advanced.safety.faceLockMemory)}
+                onToggle={(faceLockMemory) =>
+                  updateAdvancedSettings((prev) => ({
+                    ...prev,
+                    safety: {
+                      ...prev.safety,
+                      faceLockMemory,
+                      faceChehre: faceLockMemory ? true : prev.safety.faceChehre,
+                    },
+                  }))
+                }
+              />
+
+              {!!faceLockFeedback && (
+                <Text style={styles.permFeedback}>{faceLockFeedback}</Text>
+              )}
+
+              <PinkButton
+                label={
+                  faceLockBusy
+                    ? 'Scanning...'
+                    : settings.advanced.safety.faceEnrolled
+                    ? 'Verify Face Scanner Again'
+                    : 'Scan & Enable Face Lock'
+                }
+                onPress={handleScanFaceLock}
+                disabled={faceLockBusy}
+                icon={<ScanFace size={16} color="#FFFFFF" />}
+              />
             </GlassCard>
           </View>
         )}

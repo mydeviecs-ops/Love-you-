@@ -15,16 +15,18 @@ export const ALL_GEMINI_VOICES: GeminiVoiceName[] = [
   'Leda',
   'Zephyr',
   'Autonoe',
-  'Puck',
-  'Charon',
-  'Fenrir',
-  'Orus',
-  'Enceladus',
+  'Callirrhoe',
+  'Despina',
+  'Erinome',
+  'Laomedeia',
+  'Pulcherrima',
+  'Sulafat',
+  'Vindemiatrix',
 ];
 
 export const VOICE_CATALOG: Array<{
   name: GeminiVoiceName;
-  gender: 'Female' | 'Male';
+  gender: 'Female';
   style: string;
 }> = [
   { name: 'Aoede', gender: 'Female', style: 'Sweet & Romantic' },
@@ -32,11 +34,13 @@ export const VOICE_CATALOG: Array<{
   { name: 'Leda', gender: 'Female', style: 'Soft & Melodic' },
   { name: 'Zephyr', gender: 'Female', style: 'Bright & Cheerful' },
   { name: 'Autonoe', gender: 'Female', style: 'Calm & Gentle' },
-  { name: 'Puck', gender: 'Male', style: 'Friendly & Energetic' },
-  { name: 'Charon', gender: 'Male', style: 'Deep & Calm' },
-  { name: 'Fenrir', gender: 'Male', style: 'Bold & Confident' },
-  { name: 'Orus', gender: 'Male', style: 'Clear & Warm' },
-  { name: 'Enceladus', gender: 'Male', style: 'Soft & Deep' },
+  { name: 'Callirrhoe', gender: 'Female', style: 'Cute & Easygoing' },
+  { name: 'Despina', gender: 'Female', style: 'Smooth & Loving' },
+  { name: 'Erinome', gender: 'Female', style: 'Clear & Sweet' },
+  { name: 'Laomedeia', gender: 'Female', style: 'Playful & Upbeat' },
+  { name: 'Pulcherrima', gender: 'Female', style: 'Tender & Expressive' },
+  { name: 'Sulafat', gender: 'Female', style: 'Warm & Cozy' },
+  { name: 'Vindemiatrix', gender: 'Female', style: 'Gentle & Soothing' },
 ];
 
 export type LiveConnectionState =

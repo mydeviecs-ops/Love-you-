@@ -32,11 +32,13 @@ export type GeminiVoiceName =
   | 'Leda'
   | 'Zephyr'
   | 'Autonoe'
-  | 'Puck'
-  | 'Charon'
-  | 'Fenrir'
-  | 'Orus'
-  | 'Enceladus';
+  | 'Callirrhoe'
+  | 'Despina'
+  | 'Erinome'
+  | 'Laomedeia'
+  | 'Pulcherrima'
+  | 'Sulafat'
+  | 'Vindemiatrix';
 
 export type LiveStatus =
   | 'idle'
@@ -122,6 +124,9 @@ export interface AdvancedSettings {
       enrolledAt: string;
     } | null;
     faceChehre: boolean;
+    faceLockChat?: boolean;
+    faceLockMemory?: boolean;
+    faceEnrolled?: boolean;
     emergencySos: boolean;
     emergencySosNumber: string;
     touchGuard: boolean;

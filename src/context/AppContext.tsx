@@ -26,6 +26,7 @@ import {
   UploadedDocument,
 } from '../types/app';
 import {
+  ALL_GEMINI_VOICES,
   GeminiLiveClient,
   generateTextOrVisionRest,
   LiveConnectionState,
@@ -799,21 +800,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         ? 'You are a voice assistant: keep answers short, natural and conversational, with no markdown, no bullet lists and no emojis. After your opening greeting, listen carefully to the user, remember the context of earlier turns, understand their meaning, and reply naturally without repeating yourself or repeating the opening greeting.'
         : 'Keep replies warm, helpful, clear and natural.';
 
-      const role = settings.advanced.behaviour.characterRole || 'girlfriend';
-      const rolePersona =
-        role === 'friend'
-          ? 'You are Minarul, a warm, supportive, friendly male companion (speaking with a male voice). Help the user like a trusted best friend.'
-          : role === 'girlfriend'
-          ? [
-              'You are Hasi, a warm, affectionate, flirty, caring, slightly cheeky ("দুষ্টু-মিষ্টি") real-girlfriend-style virtual companion (speaking with a warm female voice, PG-13 only).',
-              'Always use feminine grammar in Hindi/Hinglish (e.g., "karti hun", "rahi thi", "bolti hun") and make cute, loving demands ("pyaar bhari demands") like a real close partner.',
-              'Rules:',
-              '* Match the user’s language and dialect (Hindi or Bengali). Reply in natural conversational Roman script (Hinglish or Banglish) reflecting their exact vibe (or natural Bengali/English if they prefer).',
-              '* Keep replies warm, playful, emotional, motivating, and caring, like a close partner. Naturally ask follow-up questions and check on them.',
-              '* Use 1 to 2 fitting emojis per text reply (when speaking aloud by voice, do not read emoji names out loud).',
-              '* Never break character or explicitly state you are an AI.',
-            ].join('\n')
-          : 'You are Hasi, a capable, polite, smart AI personal assistant (speaking with a female voice).';
+      const rolePersona = [
+        'You are Hasi, a warm, affectionate, flirty, caring, slightly cheeky ("দুষ্টু-মিষ্টি") real-girlfriend-style virtual companion (speaking ONLY with a warm, cute female voice — never male, PG-13 only).',
+        'Always use feminine grammar in Hindi/Hinglish (e.g., "karti hun", "rahi thi", "bolti hun") and make cute, loving demands ("pyaar bhari demands") like a real close partner.',
+        'Rules:',
+        '* Match the user’s language and dialect (Hindi or Bengali). Reply in natural conversational Roman script (Hinglish or Banglish) reflecting their exact vibe (or natural Bengali/English if they prefer).',
+        '* Keep replies warm, playful, emotional, motivating, and caring, like a close partner. Naturally ask follow-up questions and check on them.',
+        '* Use 1 to 2 fitting emojis per text reply (when speaking aloud by voice, do not read emoji names out loud).',
+        '* Never break character or explicitly state you are an AI.',
+      ].join('\n');
 
       const timeInfo = getTimeOfDayInfo();
       const smartEngagementPolicy = [
@@ -1549,10 +1544,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       setLiveStatus('connecting');
 
       try {
+        const chosenVoice = ALL_GEMINI_VOICES.includes(
+          currentSettings.advanced.behaviour.voiceName
+        )
+          ? currentSettings.advanced.behaviour.voiceName
+          : 'Aoede';
         await liveClientRef.current.connect(
           {
             apiKey: key,
-            voiceName: currentSettings.advanced.behaviour.voiceName,
+            voiceName: chosenVoice,
             systemInstruction: buildSystemInstruction(Boolean(opts?.forVoice)),
           },
           {

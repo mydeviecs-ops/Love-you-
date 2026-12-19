@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Animated, Image, Platform, StyleSheet, Text, View } from 'react-native';
+import { Animated, AppState, Image, Platform, StyleSheet, Text, View } from 'react-native';
 
 const HASI_HOME_BG = require('./assets/hasi-home.png');
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { AlertTriangle, Hand } from 'lucide-react-native';
+import * as LocalAuthentication from 'expo-local-authentication';
+import { AlertTriangle, Hand, ScanFace } from 'lucide-react-native';
 import { AppProvider, useApp } from './src/context/AppContext';
 import { ThemeBackground } from './src/components/ThemeBackground';
 import { HeaderBar } from './src/components/HeaderBar';
@@ -62,6 +63,81 @@ const MainShell: React.FC = () => {
     setApkBanner,
   } = useApp();
 
+  const [chatUnlocked, setChatUnlocked] = useState(false);
+  const [memoryUnlocked, setMemoryUnlocked] = useState(false);
+  const [faceScanError, setFaceScanError] = useState('');
+
+  useEffect(() => {
+    if (activeRoute !== 'Chat') setChatUnlocked(false);
+    if (activeRoute !== 'Memory') setMemoryUnlocked(false);
+    setFaceScanError('');
+  }, [activeRoute]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') {
+        setChatUnlocked(false);
+        setMemoryUnlocked(false);
+      }
+    });
+    return () => sub.remove();
+  }, []);
+
+  const unlockWithFaceScanner = useCallback(async (target: 'Chat' | 'Memory') => {
+    setFaceScanError('');
+    try {
+      const hasHw = await LocalAuthentication.hasHardwareAsync();
+      const enrolled = hasHw ? await LocalAuthentication.isEnrolledAsync() : false;
+      if (!hasHw || !enrolled) {
+        setFaceScanError(
+          'Biometric/Face lock is not set up on this device yet. Opening safely.'
+        );
+        if (target === 'Chat') setChatUnlocked(true);
+        else setMemoryUnlocked(true);
+        return;
+      }
+      const res = await LocalAuthentication.authenticateAsync({
+        promptMessage: `Scan Face to open ${target === 'Chat' ? 'Live Chat' : 'Memory Vault'}`,
+        fallbackLabel: 'Use Device Lock',
+        cancelLabel: 'Cancel',
+        disableDeviceFallback: false,
+      });
+      if (res.success) {
+        if (target === 'Chat') setChatUnlocked(true);
+        else setMemoryUnlocked(true);
+      } else {
+        setFaceScanError('Face not recognized or cancelled. Please try again.');
+      }
+    } catch {
+      setFaceScanError('Scanner error. Please try again.');
+    }
+  }, []);
+
+  const renderFaceLockGate = (target: 'Chat' | 'Memory') => (
+    <View style={{ flex: 1, justifyContent: 'center', padding: 22 }}>
+      <GlassCard strong style={styles.overlayCard}>
+        <ScanFace size={42} color={HasiColors.hotPink} />
+        <Text style={styles.overlayTitle}>
+          {target === 'Chat' ? 'Chat is Face Locked' : 'Memory Vault is Face Locked'}
+        </Text>
+        <Text style={styles.overlaySub}>
+          Scan your face or verify device lock to access your private{' '}
+          {target === 'Chat' ? 'conversations' : 'memories'}.
+        </Text>
+        {!!faceScanError && (
+          <Text style={[styles.overlaySub, { color: HasiColors.error }]}>
+            {faceScanError}
+          </Text>
+        )}
+        <PinkButton
+          label="Unlock with Face Scanner"
+          onPress={() => unlockWithFaceScanner(target)}
+          icon={<ScanFace size={16} color="#FFFFFF" />}
+        />
+      </GlassCard>
+    </View>
+  );
+
   const renderScreen = () => {
     switch (activeRoute) {
       case 'Home':
@@ -71,8 +147,22 @@ const MainShell: React.FC = () => {
       case 'Orb':
         return <OrbScreen />;
       case 'Memory':
+        if (
+          settings.advanced.safety.faceChehre &&
+          settings.advanced.safety.faceLockMemory &&
+          !memoryUnlocked
+        ) {
+          return renderFaceLockGate('Memory');
+        }
         return <MemoryScreen />;
       case 'Chat':
+        if (
+          settings.advanced.safety.faceChehre &&
+          settings.advanced.safety.faceLockChat &&
+          !chatUnlocked
+        ) {
+          return renderFaceLockGate('Chat');
+        }
         return <ChatScreen />;
       case 'GeminiAI':
         return <GeminiAIScreen />;
