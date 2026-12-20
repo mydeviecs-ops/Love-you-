@@ -36,6 +36,7 @@ import {
 } from '../services/geminiLiveService';
 import { audioStreamService } from '../services/audioStreamService';
 import { buildDocumentContextForQuery } from '../services/documentParser';
+import { runAgenticAccessibilityLoop } from '../services/agenticAccessibilityService';
 import {
   checkAllOsPermissions,
   OsPermissionsMap,
@@ -1111,6 +1112,77 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
                 message: ok
                   ? `Executed screen action "${action}".`
                   : 'Please enable Hasi Accessibility Service in Android Settings → Accessibility.',
+              };
+              break;
+            }
+            case 'execute_autonomous_task': {
+              const goal = String(call.args.goal || '').trim();
+              const maxSteps = Number(call.args.maxSteps || 8);
+              const apiKey = current.personal.geminiApiKey.trim();
+              appendMessage({
+                role: 'system',
+                text: `🤖 Autonomous Agent started: "${goal}"`,
+              });
+              const loopRes = await runAgenticAccessibilityLoop({
+                apiKey,
+                goal,
+                maxSteps,
+                onStep: (s) => {
+                  appendMessage({
+                    role: 'system',
+                    text: `🤖 Step ${s.step}: ${s.thought} → ${s.action}${
+                      s.arg ? `("${s.arg}")` : ''
+                    } [${s.ok ? 'OK' : 'Failed'}]`,
+                  });
+                },
+              });
+              result = {
+                ok: loopRes.ok,
+                status: loopRes.status,
+                message: loopRes.summary,
+                stepsExecuted: loopRes.steps.length,
+                confirmationPrompt: loopRes.confirmationPrompt,
+              };
+              break;
+            }
+            case 'accessibility_observe_screen': {
+              const screenText = await getNativeScreenContext();
+              result = {
+                ok: Boolean(screenText),
+                screenText: screenText || 'No readable text visible on screen. Ensure Hasi Accessibility Service is enabled.',
+              };
+              break;
+            }
+            case 'accessibility_click': {
+              const targetText = String(call.args.targetText || '').trim();
+              const ok = await performNativeAccessibilityAction('click_text', targetText);
+              result = {
+                ok,
+                message: ok
+                  ? `Clicked "${targetText}" on screen.`
+                  : `Could not find or click "${targetText}". Ensure Accessibility Service is enabled.`,
+              };
+              break;
+            }
+            case 'accessibility_scroll': {
+              const dir = String(call.args.direction || 'down').toLowerCase() === 'up' ? 'scroll_up' : 'scroll_down';
+              const ok = await performNativeAccessibilityAction(dir, '');
+              result = {
+                ok,
+                message: ok
+                  ? `Scrolled ${dir === 'scroll_up' ? 'up' : 'down'}.`
+                  : 'Could not scroll screen. Ensure Accessibility Service is enabled.',
+              };
+              break;
+            }
+            case 'accessibility_type': {
+              const text = String(call.args.text || '');
+              const ok = await performNativeAccessibilityAction('type_text', text);
+              result = {
+                ok,
+                message: ok
+                  ? `Typed text into focused field.`
+                  : 'Could not type text. Make sure an input field is focused and Accessibility Service is enabled.',
               };
               break;
             }

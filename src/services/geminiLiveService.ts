@@ -315,6 +315,79 @@ const HASI_PHONE_TOOLS = [
         },
       },
       {
+        name: 'execute_autonomous_task',
+        description:
+          'Runs an autonomous multi-step Accessibility Agent loop (Observe -> Reason -> Act -> Verify) to complete complex on-screen tasks across apps. Use when a user command requires multiple steps (e.g., opening an app, finding a button, scrolling, and typing text). Never enters passwords/OTPs/PINs and pauses for confirmation before sending/deleting/posting.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            goal: {
+              type: 'STRING',
+              description: 'The complete user goal to accomplish autonomously on screen',
+            },
+            maxSteps: {
+              type: 'NUMBER',
+              description: 'Maximum reasoning/action steps (default 8, max 12)',
+            },
+          },
+          required: ['goal'],
+        },
+      },
+      {
+        name: 'accessibility_observe_screen',
+        description:
+          'Reads all currently visible UI element labels and text on the Android screen so you can reason about the current state before clicking, scrolling, or typing.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {},
+        },
+      },
+      {
+        name: 'accessibility_click',
+        description:
+          'Clicks a visible button, menu item, tab, or link on the current Android screen by its text label using the Accessibility Service.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            targetText: {
+              type: 'STRING',
+              description: 'Exact or partial visible text of the element to click',
+            },
+          },
+          required: ['targetText'],
+        },
+      },
+      {
+        name: 'accessibility_scroll',
+        description:
+          'Scrolls the current Android screen up or down using the Accessibility Service.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            direction: {
+              type: 'STRING',
+              description: 'One of: down, up',
+            },
+          },
+          required: ['direction'],
+        },
+      },
+      {
+        name: 'accessibility_type',
+        description:
+          'Types text into the currently focused input field on screen via the Accessibility Service. Never type passwords, OTPs, or banking PINs.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            text: {
+              type: 'STRING',
+              description: 'Text to type into the focused input field',
+            },
+          },
+          required: ['text'],
+        },
+      },
+      {
         name: 'set_brightness',
         description: 'Sets screen brightness percentage (5 to 100).',
         parameters: {
