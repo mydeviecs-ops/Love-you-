@@ -130,6 +130,59 @@ function ensureManifestServices(manifest, pkg) {
       },
     });
   }
+
+  const visName = `${pkg}.HasiVoiceInteractionService`;
+  if (!services.some((s) => s.$ && s.$['android:name'] === visName)) {
+    services.push({
+      $: {
+        'android:name': visName,
+        'android:label': 'Hasi',
+        'android:permission': 'android.permission.BIND_VOICE_INTERACTION',
+        'android:exported': 'true',
+      },
+      'intent-filter': [
+        {
+          action: [{ $: { 'android:name': 'android.service.voice.VoiceInteractionService' } }],
+        },
+      ],
+      'meta-data': [
+        {
+          $: {
+            'android:name': 'android.voice_interaction',
+            'android:resource': '@xml/hasi_voice_interaction',
+          },
+        },
+      ],
+    });
+  }
+
+  const vissName = `${pkg}.HasiVoiceInteractionSessionService`;
+  if (!services.some((s) => s.$ && s.$['android:name'] === vissName)) {
+    services.push({
+      $: {
+        'android:name': vissName,
+        'android:permission': 'android.permission.BIND_VOICE_INTERACTION',
+        'android:exported': 'true',
+      },
+    });
+  }
+
+  const recName = `${pkg}.HasiRecognitionService`;
+  if (!services.some((s) => s.$ && s.$['android:name'] === recName)) {
+    services.push({
+      $: {
+        'android:name': recName,
+        'android:label': 'Hasi Speech Recognition',
+        'android:permission': 'android.permission.BIND_RECOGNITION_SERVICE',
+        'android:exported': 'true',
+      },
+      'intent-filter': [
+        {
+          action: [{ $: { 'android:name': 'android.speech.RecognitionService' } }],
+        },
+      ],
+    });
+  }
   app.service = services;
 
   const providers = app.provider || [];
@@ -195,6 +248,17 @@ function ensureManifestServices(manifest, pkg) {
     if (act.$ && (act.$['android:name'] === '.MainActivity' || act.$['android:name'] === `${pkg}.MainActivity`)) {
       act.$['android:showWhenLocked'] = 'true';
       act.$['android:turnScreenOn'] = 'true';
+      const filters = act['intent-filter'] || [];
+      const hasAssist = filters.some((f) =>
+        (f.action || []).some((a) => a.$ && a.$['android:name'] === 'android.intent.action.ASSIST')
+      );
+      if (!hasAssist) {
+        filters.push({
+          action: [{ $: { 'android:name': 'android.intent.action.ASSIST' } }],
+          category: [{ $: { 'android:name': 'android.intent.category.DEFAULT' } }],
+        });
+      }
+      act['intent-filter'] = filters;
     }
   }
   app.activity = activities;
@@ -1321,6 +1385,67 @@ class HasiNativeModule(private val reactCtx: ReactApplicationContext) :
         }
     }
 
+    fun speakHindiPublic(text: String) {
+        speakHindiInternal(text)
+    }
+
+    @ReactMethod
+    fun saveWebsiteAndOpen(fileName: String, htmlContent: String, promise: Promise) {
+        try {
+            val safeName = fileName.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifEmpty { "hasi_site" }
+            val finalName = if (safeName.lowercase().endsWith(".html")) safeName else "\${safeName}.html"
+            val downloadsDir = android.os.Environment.getExternalStoragePublicDirectory(
+                android.os.Environment.DIRECTORY_DOWNLOADS
+            )
+            val hasiDir = File(downloadsDir, "Hasi")
+            if (!hasiDir.exists()) hasiDir.mkdirs()
+
+            val outFile = File(hasiDir, finalName)
+            try {
+                outFile.writeText(htmlContent, Charsets.UTF_8)
+            } catch (_: Exception) {
+                val fallbackDir = File(reactCtx.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS), "Hasi")
+                fallbackDir.mkdirs()
+                val fbFile = File(fallbackDir, finalName)
+                fbFile.writeText(htmlContent, Charsets.UTF_8)
+                openHtmlInChrome(fbFile)
+                promise.resolve(fbFile.absolutePath)
+                return
+            }
+
+            openHtmlInChrome(outFile)
+            promise.resolve(outFile.absolutePath)
+        } catch (e: Exception) {
+            promise.reject("WEB_SAVE_ERR", e.message, e)
+        }
+    }
+
+    private fun openHtmlInChrome(file: File) {
+        try {
+            val cacheCopy = File(reactCtx.cacheDir, file.name)
+            file.copyTo(cacheCopy, overwrite = true)
+            val uri = FileProvider.getUriForFile(
+                reactCtx,
+                "\${reactCtx.packageName}.hasi.fileprovider",
+                cacheCopy
+            )
+            val chromeIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "text/html")
+                setPackage("com.android.chrome")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (chromeIntent.resolveActivity(reactCtx.packageManager) != null) {
+                reactCtx.startActivity(chromeIntent)
+                return
+            }
+            val fallback = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "text/html")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            reactCtx.startActivity(fallback)
+        } catch (_: Exception) {}
+    }
+
     @ReactMethod
     fun startScreenShare(promise: Promise) {
         try {
@@ -1757,7 +1882,12 @@ class HasiNativeModule(private val reactCtx: ReactApplicationContext) :
                     } else {
                         "Unknown number"
                     }
-                    speakHindiInternal("\${callerName} का कॉल आ रहा है")
+                    val callMsg = if (callerName == "Unknown number" || callerName == incomingNum) {
+                        "Boss, unknown number से कॉल आ रहा है!"
+                    } else {
+                        "Boss, \${callerName} का कॉल आ रहा है!"
+                    }
+                    speakHindiInternal(callMsg)
                 }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -2118,6 +2248,7 @@ class HasiNotificationListenerService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
         val pkg = sbn.packageName ?: return
+        if (pkg == applicationContext.packageName) return
         val isWhatsApp = pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b"
         val isSms = pkg == "com.google.android.apps.messaging" ||
             pkg == "com.android.mms" ||
@@ -2126,6 +2257,7 @@ class HasiNotificationListenerService : NotificationListenerService() {
 
         val notif = sbn.notification ?: return
         if ((notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        if ((notif.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
 
         val extras = notif.extras ?: return
         val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim() ?: ""
@@ -2140,14 +2272,23 @@ class HasiNotificationListenerService : NotificationListenerService() {
             recent.removeAt(recent.size - 1)
         }
 
-        if (!isWhatsApp && !isSms) return
-
         val now = System.currentTimeMillis()
         val dedupKey = "\$pkg:\$rawTitle:\$body"
         if (dedupKey == lastAnnouncedKey && now - lastAnnouncedAt < 4000) return
         lastAnnouncedKey = dedupKey
         lastAnnouncedAt = now
 
+        val shortBody = body.take(80)
+        val announceMsg = if (isWhatsApp) {
+            "Boss, WhatsApp par \${senderName} का मैसेज आया है: \${shortBody}"
+        } else if (isSms) {
+            "Boss, \${senderName} से SMS आया है: \${shortBody}"
+        } else {
+            "Boss, \${appLabel} से नोटिफिकेशन आया है: \${senderName}"
+        }
+        try {
+            HasiNativeModule.activeInstance?.speakHindiPublic(announceMsg)
+        } catch (_: Exception) {}
         HasiNativeModule.activeInstance?.emitIncomingMessage(appLabel, senderName, body, isWhatsApp)
     }
 
@@ -2262,11 +2403,15 @@ const withHasiAndroid = (config) => {
       fs.writeFileSync(path.join(srcDir, 'HasiFaceScannerActivity.kt'), buildFaceScannerActivityKt(pkg));
       fs.writeFileSync(path.join(srcDir, 'HasiWakeWordForegroundService.kt'), buildWakeWordForegroundServiceKt(pkg));
       fs.writeFileSync(path.join(srcDir, 'HasiBootReceiver.kt'), buildBootReceiverKt(pkg));
+      fs.writeFileSync(path.join(srcDir, 'HasiVoiceInteractionService.kt'), buildVoiceInteractionServiceKt(pkg));
+      fs.writeFileSync(path.join(srcDir, 'HasiVoiceInteractionSessionService.kt'), buildVoiceInteractionSessionServiceKt(pkg));
+      fs.writeFileSync(path.join(srcDir, 'HasiRecognitionService.kt'), buildRecognitionServiceKt(pkg));
 
       const xmlDir = path.join(androidRoot, 'app', 'src', 'main', 'res', 'xml');
       fs.mkdirSync(xmlDir, { recursive: true });
       fs.writeFileSync(path.join(xmlDir, 'hasi_accessibility_config.xml'), ACCESSIBILITY_CONFIG_XML);
       fs.writeFileSync(path.join(xmlDir, 'hasi_file_paths.xml'), FILE_PATHS_XML);
+      fs.writeFileSync(path.join(xmlDir, 'hasi_voice_interaction.xml'), buildVoiceInteractionXml(pkg));
 
       const ppnSrc = path.join(projectRoot, 'assets', 'hey_hasi.ppn');
       const androidAssetsDir = path.join(androidRoot, 'app', 'src', 'main', 'assets');
@@ -3389,7 +3534,7 @@ class HasiWakeWordForegroundService : Service(), RecognitionListener {
             val rec = SpeechRecognizerSetup.defaultSetup()
                 .setAcousticModel(File(syncDir, "en-us-ptm"))
                 .setDictionary(dictFile)
-                .setKeywordThreshold(1e-20f)
+                .setKeywordThreshold(1e-8f)
                 .recognizer
 
             rec.addListener(this)
@@ -3576,6 +3721,85 @@ class HasiBootReceiver : BroadcastReceiver() {
             HasiWakeWordForegroundService.start(context.applicationContext)
         }
     }
+}
+`;
+}
+
+function buildVoiceInteractionXml(pkg) {
+  return `<?xml version="1.0" encoding="utf-8"?>
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="${pkg}.HasiVoiceInteractionSessionService"
+    android:recognitionService="${pkg}.HasiRecognitionService"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="true"
+    android:supportsLocalInteraction="true" />
+`;
+}
+
+function buildVoiceInteractionServiceKt(pkg) {
+  return `package ${pkg}
+
+import android.service.voice.VoiceInteractionService
+
+class HasiVoiceInteractionService : VoiceInteractionService() {
+    override fun onReady() {
+        super.onReady()
+        HasiWakeWordForegroundService.start(applicationContext)
+    }
+}
+`;
+}
+
+function buildVoiceInteractionSessionServiceKt(pkg) {
+  return `package ${pkg}
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.service.voice.VoiceInteractionSession
+import android.service.voice.VoiceInteractionSessionService
+
+class HasiVoiceInteractionSessionService : VoiceInteractionSessionService() {
+    override fun onNewSession(args: Bundle?): VoiceInteractionSession {
+        return HasiVoiceSession(this)
+    }
+}
+
+private class HasiVoiceSession(context: Context) : VoiceInteractionSession(context) {
+    override fun onShow(args: Bundle?, showFlags: Int) {
+        super.onShow(args, showFlags)
+        HasiWakeWordForegroundService.playActivationChime()
+        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            )
+            putExtra("hasi_wake_phrase", "assist")
+        }
+        if (launch != null) {
+            try { context.startActivity(launch) } catch (_: Exception) {}
+        }
+        val map = com.facebook.react.bridge.Arguments.createMap().apply {
+            putString("phrase", "assist")
+        }
+        HasiNativeModule.emitStaticEvent("HasiWakeWordDetected", map)
+        hide()
+    }
+}
+`;
+}
+
+function buildRecognitionServiceKt(pkg) {
+  return `package ${pkg}
+
+import android.content.Intent
+import android.speech.RecognitionService
+
+class HasiRecognitionService : RecognitionService() {
+    override fun onStartListening(recognizerIntent: Intent?, listener: Callback?) {}
+    override fun onCancel(listener: Callback?) {}
+    override fun onStopListening(listener: Callback?) {}
 }
 `;
 }

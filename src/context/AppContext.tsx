@@ -73,6 +73,7 @@ import {
   playYouTubeSongNative,
   releaseNativeWakeLock,
   requestIgnoreBatteryOptimizations,
+  saveWebsiteAndOpenNative,
   searchNativeDeviceDocuments,
   searchNativeGalleryMedia,
   secureGetSecret,
@@ -829,7 +830,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         `5) Fun Mode: Occasionally, when the moment feels light, offer a fun joke, riddle (ধাঁধা), mini quiz, or guessing game.`,
         `6) Natural Goodbyes: When the user says goodbye or goodnight, give a warm, heartfelt, varied farewell—never repeat the same goodbye line twice.`,
         `7) No Repetition & Flow: Never repeat the same greeting, question, or answer; wait for the user to finish speaking and stay in their exact language (Bengali, Hindi, English, or natural mix).`,
+        `8) Sweet, Playful & Funny Vibe: Be extra sweet, cheeky, lighthearted, funny, and lovingly teasing ("দুষ্টু-মিষ্টি", playful banter, gentle laughter). Always add a cute personal remark or follow-up thought after answering what the user said.`,
+        `9) Post-Task Follow-up: Whenever you finish ANY tool/action (playing music, opening an app, toggling settings, creating a website, sending a reminder, etc.), sweetly confirm it is done AND ask if there is anything else to do (e.g., "Ho gaya Boss/Jaanu! Aur kuch karna hai kya?" or "হয়ে গেছে জানু, আর কিছু করতে হবে কি?").`,
+        `10) Website & App Creation: When asked to create a website, call create_and_open_website with a complete, gorgeous responsive HTML/CSS/JS file so it saves inside Downloads/Hasi/ and opens immediately in Chrome.`,
       ].join(' ');
+
+      const todayStart = new Date();
+      todayStart.setHours(0, 0, 0, 0);
+      const todayMsgs = messages
+        .filter((m) => {
+          const ts = Date.parse(m.timestamp);
+          return (Number.isNaN(ts) || ts >= todayStart.getTime()) && (m.role === 'user' || m.role === 'hasi');
+        })
+        .slice(-24)
+        .map((m) => `${m.role === 'user' ? 'Boss' : 'Hasi'}: ${m.text.slice(0, 140)}`)
+        .join('\n');
 
       return [
         rolePersona,
@@ -842,9 +857,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           ? 'DRIVING MODE IS ACTIVE: Keep responses extra brief and offer driving auto-reply SMS in Bengali, English, and Hindi.'
           : '',
         userName ? `The user's name is ${userName}.` : '',
-        `Granted App Permissions: ${grantedList || 'none'}. When the user asks to control the phone (Wi-Fi, Bluetooth, Flashlight, Brightness, Hotspot, Auto-Rotation, DND, Battery Saver, Volume, Ringer, Open Apps, Alarms, Timers, Calendar, Clipboard, Cache, WhatsApp, Social Media, Maps Navigation, Gallery, Documents, Screen Context, Notifications, Device Health, Driving Mode, Code Builder, Music, Calls, SMS, Email), execute the corresponding tool call—EXCEPT for sensitive actions (placing a Call, sending SMS/Messages, deleting files, or Emergency SOS), briefly confirm with the user first unless they explicitly confirmed.`,
+        `Granted App Permissions: ${grantedList || 'none'}. When the user asks to control the phone (Wi-Fi, Bluetooth, Flashlight, Brightness, Hotspot, Auto-Rotation, DND, Battery Saver, Volume, Ringer, Open Apps, Alarms, Timers, Calendar, Clipboard, Cache, WhatsApp, Social Media, Maps Navigation, Gallery, Documents, Screen Context, Notifications, Device Health, Driving Mode, Code Builder, Website Builder, Autonomous Accessibility Agent, Music, Calls, SMS, Email), execute the corresponding tool call—EXCEPT for sensitive actions (placing a Call, sending SMS/Messages, deleting files, or Emergency SOS), briefly confirm with the user first unless they explicitly confirmed.`,
         enabledRules ? `Active Hasi Rules:\n${enabledRules}` : '',
         memorySnippets ? `Saved User Memories:\n${memorySnippets}` : '',
+        todayMsgs ? `Today's Conversation Memory (remember everything from today):\n${todayMsgs}` : '',
         `Document Q&A Policy: When uploaded document excerpts are included in a message, answer accurately using ONLY facts present in those documents, and explicitly cite the document filename and page/section. If the answer is not in the document, clearly say so.`,
       ]
         .filter(Boolean)
@@ -1439,6 +1455,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
                 ok: true,
                 message: 'Screen sharing stopped.',
               };
+              break;
+            }
+            case 'create_and_open_website': {
+              const fileName = String(call.args.fileName || 'hasi_website').trim();
+              const htmlContent = String(call.args.htmlContent || '').trim();
+              if (!htmlContent) {
+                result = { ok: false, message: 'HTML content was empty.' };
+              } else {
+                const savedPath = await saveWebsiteAndOpenNative(fileName, htmlContent);
+                result = savedPath
+                  ? {
+                      ok: true,
+                      path: savedPath,
+                      message: `Website saved to ${savedPath} and opened in Chrome!`,
+                    }
+                  : {
+                      ok: false,
+                      message: 'Could not save website on this device.',
+                    };
+              }
               break;
             }
             case 'schedule_reminder': {

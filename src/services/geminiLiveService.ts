@@ -573,6 +573,25 @@ const HASI_PHONE_TOOLS = [
         },
       },
       {
+        name: 'create_and_open_website',
+        description:
+          'Creates a complete, modern, responsive HTML/CSS/JS website, saves it inside the Downloads/Hasi/ folder on the user phone, and opens it immediately in Google Chrome. Trigger when user asks to build/create/make a website, landing page, portfolio, calculator web app, or HTML page.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            fileName: {
+              type: 'STRING',
+              description: 'Short filename without spaces, e.g. portfolio_site or calculator',
+            },
+            htmlContent: {
+              type: 'STRING',
+              description: 'Complete valid single-file HTML document including <style> and <script>',
+            },
+          },
+          required: ['fileName', 'htmlContent'],
+        },
+      },
+      {
         name: 'schedule_reminder',
         description:
           'Schedules a real local phone notification reminder (requires Notifications permission).',
