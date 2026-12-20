@@ -68,6 +68,8 @@ interface HasiNativeModuleType {
   openFaceScanner: (mode: 'enroll' | 'verify') => Promise<boolean>;
   hasEnrolledFace: () => Promise<boolean>;
   clearEnrolledFace: () => Promise<boolean>;
+  startPocketSphinxWakeWord: () => Promise<boolean>;
+  stopPocketSphinxWakeWord: () => Promise<boolean>;
 }
 
 const nativeMod = (
@@ -729,4 +731,23 @@ export function subscribeFaceEvents(
   });
   return () => sub.remove();
 }
+
+export async function startPocketSphinxWakeWordNative(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeMod?.startPocketSphinxWakeWord) return false;
+  try {
+    return await nativeMod.startPocketSphinxWakeWord();
+  } catch {
+    return false;
+  }
+}
+
+export async function stopPocketSphinxWakeWordNative(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeMod?.stopPocketSphinxWakeWord) return false;
+  try {
+    return await nativeMod.stopPocketSphinxWakeWord();
+  } catch {
+    return false;
+  }
+}
+
 

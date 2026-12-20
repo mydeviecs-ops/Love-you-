@@ -118,6 +118,17 @@ function ensureManifestServices(manifest, pkg) {
       },
     });
   }
+
+  const wwServiceName = `${pkg}.HasiWakeWordForegroundService`;
+  if (!services.some((s) => s.$ && s.$['android:name'] === wwServiceName)) {
+    services.push({
+      $: {
+        'android:name': wwServiceName,
+        'android:exported': 'false',
+        'android:foregroundServiceType': 'microphone',
+      },
+    });
+  }
   app.service = services;
 
   const providers = app.provider || [];
@@ -184,6 +195,7 @@ function ensureManifestServices(manifest, pkg) {
 }
 
 const YOUTUBE_PLAYER_DEP = 'implementation("com.pierfrancescosoffritti.androidyoutubeplayer:core:12.1.1")';
+const POCKETSPHINX_DEP = 'implementation(files("libs/pocketsphinx-android-5prealpha-release.aar"))';
 
 function addPorcupineDependency(buildGradle) {
   let out = buildGradle;
@@ -197,6 +209,12 @@ function addPorcupineDependency(buildGradle) {
     out = out.replace(
       /dependencies\s*\{/,
       `dependencies {\n    ${YOUTUBE_PLAYER_DEP}`
+    );
+  }
+  if (!out.includes('pocketsphinx-android-5prealpha-release.aar')) {
+    out = out.replace(
+      /dependencies\s*\{/,
+      `dependencies {\n    ${POCKETSPHINX_DEP}`
     );
   }
   return out;
@@ -1223,6 +1241,7 @@ class HasiNativeModule(private val reactCtx: ReactApplicationContext) :
     @ReactMethod
     fun startVoiceBackgroundService(promise: Promise) {
         try {
+            HasiWakeWordForegroundService.stop(reactCtx.applicationContext)
             HasiVoiceForegroundService.start(reactCtx.applicationContext)
             acquireWakeLockInternal()
             promise.resolve(true)
@@ -1236,8 +1255,32 @@ class HasiNativeModule(private val reactCtx: ReactApplicationContext) :
         try {
             HasiVoiceForegroundService.stop(reactCtx.applicationContext)
             releaseWakeLockInternal()
+            // Silently resume background PocketSphinx wake-word ("Hey Hasi" / "Hello Hasi" only)
+            HasiWakeWordForegroundService.start(reactCtx.applicationContext)
             promise.resolve(true)
         } catch (e: Exception) {
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
+    fun startPocketSphinxWakeWord(promise: Promise) {
+        try {
+            if (!HasiVoiceForegroundService.isRunning) {
+                HasiWakeWordForegroundService.start(reactCtx.applicationContext)
+            }
+            promise.resolve(true)
+        } catch (_: Exception) {
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
+    fun stopPocketSphinxWakeWord(promise: Promise) {
+        try {
+            HasiWakeWordForegroundService.stop(reactCtx.applicationContext)
+            promise.resolve(true)
+        } catch (_: Exception) {
             promise.resolve(false)
         }
     }
@@ -2181,6 +2224,7 @@ const withHasiAndroid = (config) => {
       fs.writeFileSync(path.join(srcDir, 'HasiScreenCaptureActivity.kt'), buildScreenCaptureActivityKt(pkg));
       fs.writeFileSync(path.join(srcDir, 'HasiScreenCaptureService.kt'), buildScreenCaptureServiceKt(pkg));
       fs.writeFileSync(path.join(srcDir, 'HasiFaceScannerActivity.kt'), buildFaceScannerActivityKt(pkg));
+      fs.writeFileSync(path.join(srcDir, 'HasiWakeWordForegroundService.kt'), buildWakeWordForegroundServiceKt(pkg));
 
       const xmlDir = path.join(androidRoot, 'app', 'src', 'main', 'res', 'xml');
       fs.mkdirSync(xmlDir, { recursive: true });
@@ -2192,6 +2236,21 @@ const withHasiAndroid = (config) => {
       fs.mkdirSync(androidAssetsDir, { recursive: true });
       if (fs.existsSync(ppnSrc)) {
         fs.copyFileSync(ppnSrc, path.join(androidAssetsDir, 'hey_hasi.ppn'));
+      }
+
+      // Copy PocketSphinx AAR to android/app/libs/
+      const psAarSrc = path.join(projectRoot, 'android-libs', 'pocketsphinx-android-5prealpha-release.aar');
+      const androidLibsDir = path.join(androidRoot, 'app', 'libs');
+      fs.mkdirSync(androidLibsDir, { recursive: true });
+      if (fs.existsSync(psAarSrc)) {
+        fs.copyFileSync(psAarSrc, path.join(androidLibsDir, 'pocketsphinx-android-5prealpha-release.aar'));
+      }
+
+      // Copy PocketSphinx en-us-ptm acoustic model + strict hasi.dict / hasi.kws to assets
+      const psModelSrc = path.join(projectRoot, 'assets', 'pocketsphinx', 'sync');
+      const psModelDst = path.join(androidAssetsDir, 'pocketsphinx', 'sync');
+      if (fs.existsSync(psModelSrc)) {
+        fs.cpSync(psModelSrc, psModelDst, { recursive: true, force: true });
       }
       return mod;
     },
@@ -3105,6 +3164,298 @@ class HasiFaceScannerActivity : AppCompatActivity(), TextureView.SurfaceTextureL
         mainHandler.removeCallbacksAndMessages(null)
         releaseCamera()
         super.onDestroy()
+    }
+}
+`;
+}
+
+function buildWakeWordForegroundServiceKt(pkg) {
+  return `package ${pkg}
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.facebook.react.bridge.Arguments
+import edu.cmu.pocketsphinx.Hypothesis
+import edu.cmu.pocketsphinx.RecognitionListener
+import edu.cmu.pocketsphinx.SpeechRecognizer
+import edu.cmu.pocketsphinx.SpeechRecognizerSetup
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.concurrent.thread
+
+class HasiWakeWordForegroundService : Service(), RecognitionListener {
+
+    companion object {
+        private const val CHANNEL_ID = "hasi_wakeword_channel"
+        private const val NOTIF_ID = 9003
+        private const val KWS_SEARCH = "hasi_wakeup"
+        @Volatile var isRunning = false
+
+        fun start(ctx: Context) {
+            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                return
+            }
+            try {
+                val intent = Intent(ctx, HasiWakeWordForegroundService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    ctx.startForegroundService(intent)
+                } else {
+                    ctx.startService(intent)
+                }
+            } catch (_: Exception) {}
+        }
+
+        fun stop(ctx: Context) {
+            try {
+                ctx.stopService(Intent(ctx, HasiWakeWordForegroundService::class.java))
+            } catch (_: Exception) {}
+        }
+    }
+
+    private var recognizer: SpeechRecognizer? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var lastTriggerAt = 0L
+    @Volatile private var destroyed = false
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        isRunning = true
+        destroyed = false
+        createNotificationChannel()
+        val notif = buildNotification()
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+        } catch (_: Exception) {
+            try { startForeground(NOTIF_ID, notif) } catch (_: Exception) {}
+        }
+
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hasi:wakeword")?.apply {
+                setReferenceCounted(false)
+                acquire(12 * 60 * 60 * 1000L)
+            }
+        } catch (_: Exception) {}
+
+        thread(start = true) {
+            initPocketSphinx()
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        return START_STICKY
+    }
+
+    private fun copyAssetFolder(assetPath: String, destDir: File) {
+        val entries = try { assets.list(assetPath) } catch (_: Exception) { null } ?: return
+        if (entries.isEmpty()) {
+            destDir.parentFile?.mkdirs()
+            assets.open(assetPath).use { input ->
+                FileOutputStream(destDir).use { output ->
+                    input.copyTo(output)
+                }
+            }
+        } else {
+            destDir.mkdirs()
+            for (name in entries) {
+                copyAssetFolder("$assetPath/$name", File(destDir, name))
+            }
+        }
+    }
+
+    private fun initPocketSphinx() {
+        if (destroyed) return
+        try {
+            val syncDir = File(filesDir, "pocketsphinx_sync")
+            val mdefFile = File(syncDir, "en-us-ptm/mdef")
+            val kwsFile = File(syncDir, "hasi.kws")
+            val dictFile = File(syncDir, "hasi.dict")
+            if (!mdefFile.exists() || !kwsFile.exists() || !dictFile.exists()) {
+                copyAssetFolder("pocketsphinx/sync", syncDir)
+            }
+
+            if (destroyed) return
+
+            val rec = SpeechRecognizerSetup.defaultSetup()
+                .setAcousticModel(File(syncDir, "en-us-ptm"))
+                .setDictionary(dictFile)
+                .setKeywordThreshold(1e-20f)
+                .recognizer
+
+            rec.addListener(this)
+            rec.addKeywordSearch(KWS_SEARCH, kwsFile)
+            if (destroyed) {
+                rec.shutdown()
+                return
+            }
+            recognizer = rec
+            mainHandler.post {
+                if (!destroyed) {
+                    try { rec.startListening(KWS_SEARCH) } catch (_: Exception) {}
+                }
+            }
+        } catch (_: Exception) {
+            // Silently ignore if assets/model fail on unsupported ABI
+        }
+    }
+
+    private fun handleHypothesis(hypothesis: Hypothesis?) {
+        val raw = hypothesis?.hypstr?.trim()?.lowercase() ?: return
+        if (raw.isEmpty()) return
+
+        // STRICT FILTER: respond ONLY to "hey hasi" or "hello hasi"
+        val isAllowedWakeWord =
+            raw == "hey hasi" ||
+            raw == "hello hasi" ||
+            Regex("\\\\b(hey|hello)\\\\s+hasi\\\\b").containsMatchIn(raw)
+
+        if (!isAllowedWakeWord) return
+
+        val now = System.currentTimeMillis()
+        if (now - lastTriggerAt < 2500L) return
+        lastTriggerAt = now
+
+        val matched = if (raw.contains("hello")) "hello hasi" else "hey hasi"
+
+        // Restart search cleanly on main thread
+        mainHandler.post {
+            try {
+                recognizer?.stop()
+            } catch (_: Exception) {}
+
+            // Wake up app & bring MainActivity to front
+            try {
+                val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    )
+                    putExtra("hasi_wake_phrase", matched)
+                }
+                if (launchIntent != null) startActivity(launchIntent)
+            } catch (_: Exception) {}
+
+            // Emit event to JS internal listener
+            val map = Arguments.createMap().apply {
+                putString("phrase", matched)
+            }
+            HasiNativeModule.emitStaticEvent("HasiWakeWordDetected", map)
+        }
+    }
+
+    override fun onBeginningOfSpeech() {}
+
+    override fun onEndOfSpeech() {
+        if (!destroyed) {
+            try {
+                recognizer?.stop()
+                recognizer?.startListening(KWS_SEARCH)
+            } catch (_: Exception) {}
+        }
+    }
+
+    override fun onPartialResult(hypothesis: Hypothesis?) {
+        handleHypothesis(hypothesis)
+    }
+
+    override fun onResult(hypothesis: Hypothesis?) {
+        handleHypothesis(hypothesis)
+        if (!destroyed && !HasiVoiceForegroundService.isRunning) {
+            mainHandler.postDelayed({
+                if (!destroyed && !HasiVoiceForegroundService.isRunning) {
+                    try { recognizer?.startListening(KWS_SEARCH) } catch (_: Exception) {}
+                }
+            }, 400)
+        }
+    }
+
+    override fun onError(error: Exception?) {
+        if (!destroyed) {
+            mainHandler.postDelayed({
+                if (!destroyed && !HasiVoiceForegroundService.isRunning) {
+                    try { recognizer?.startListening(KWS_SEARCH) } catch (_: Exception) {}
+                }
+            }, 1000)
+        }
+    }
+
+    override fun onTimeout() {
+        if (!destroyed) {
+            try {
+                recognizer?.startListening(KWS_SEARCH)
+            } catch (_: Exception) {}
+        }
+    }
+
+    override fun onDestroy() {
+        destroyed = true
+        isRunning = false
+        mainHandler.removeCallbacksAndMessages(null)
+        try {
+            recognizer?.cancel()
+            recognizer?.shutdown()
+        } catch (_: Exception) {}
+        recognizer = null
+        try {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {}
+        wakeLock = null
+        super.onDestroy()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                "Hasi AI Service",
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                description = "Background service"
+                setShowBadge(false)
+            }
+            getSystemService(NotificationManager::class.java)?.createNotificationChannel(ch)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+        val pi = PendingIntent.getActivity(
+            this,
+            0,
+            launchIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Hasi AI Ready")
+            .setContentText("Listening for Hey Hasi / Hello Hasi")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setOngoing(true)
+            .setContentIntent(pi)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .build()
     }
 }
 `;

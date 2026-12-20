@@ -91,6 +91,7 @@ import {
   shareMediaToSocialNative,
   speakWithLangNative,
   startNativeWakeWord,
+  startPocketSphinxWakeWordNative,
   startScreenShareNative,
   startVoiceBackgroundServiceNative,
   stopNativeEmergencySiren,
@@ -2113,8 +2114,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     [isMicStreaming]
   );
 
-  // Subscribe to native Porcupine "Hey Hasi" wake detections
+  // Subscribe to native PocketSphinx/Porcupine ("Hey Hasi" / "Hello Hasi") wake detections
   useEffect(() => {
+    startPocketSphinxWakeWordNative().catch(() => {});
     const unsubscribe = subscribeWakeWordDetected(() => {
       startVoiceListening({ fromWake: true }).catch(() => {});
     });
