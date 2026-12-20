@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import {
   Animated,
   Easing,
+  Image,
   Platform,
   StyleSheet,
   Text,
@@ -12,9 +13,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Path } from 'react-native-svg';
 import { ThemeBackground } from '../components/ThemeBackground';
-import { HasiIllustration } from '../components/HasiIllustration';
 import { HasiWordmark } from '../components/HasiWordmark';
 import { HasiColors, HasiTypography } from '../theme/theme';
+
+const HASI_SPLASH_IMG = require('../../assets/hasi-home.png');
 
 interface SplashScreenProps {
   onFinish: () => void;
@@ -23,44 +25,57 @@ interface SplashScreenProps {
 const USE_NATIVE_DRIVER = Platform.OS !== 'web';
 
 /**
- * Launch-only animated Splash / Loading Screen:
- * - Pastel pink gradient (#FFD6F0 -> #F8B8E8 -> #FCE4F6) with clouds, sparkles, glowing hearts
- * - Floating cute anime girl illustration fading softly into clouds
- * - Glossy hot-pink calligraphy "Hasi" with two hearts above "i"
- * - "AI Personal Assistant" + "Your Smart Friend, Always With You 💕"
- * - Smooth ~3s rounded pink progress bar
- * - Gold crown + "Created by Minarul Malitha" at bottom
+ * Launch-only animated Splash / Loading Screen featuring the new Hasi artwork
+ * in a smooth glowing glass frame, keeping all existing titles and credits.
  */
 export const SplashScreen: React.FC<SplashScreenProps> = ({ onFinish }) => {
   const { width, height } = useWindowDimensions();
   const floatAnim = useRef(new Animated.Value(0)).current;
+  const glowScale = useRef(new Animated.Value(1)).current;
   const progressAnim = useRef(new Animated.Value(0)).current;
 
-  const illustrationSize = Math.min(220, Math.max(165, Math.min(width * 0.52, height * 0.28)));
+  const portraitSize = Math.min(238, Math.max(178, Math.min(width * 0.56, height * 0.30)));
 
   useEffect(() => {
     const floatLoop = Animated.loop(
       Animated.sequence([
         Animated.timing(floatAnim, {
-          toValue: -10,
-          duration: 1500,
+          toValue: -8,
+          duration: 1400,
           easing: Easing.inOut(Easing.sin),
           useNativeDriver: USE_NATIVE_DRIVER,
         }),
         Animated.timing(floatAnim, {
           toValue: 4,
-          duration: 1500,
+          duration: 1400,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: USE_NATIVE_DRIVER,
+        }),
+      ])
+    );
+    const glowLoop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(glowScale, {
+          toValue: 1.07,
+          duration: 1300,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: USE_NATIVE_DRIVER,
+        }),
+        Animated.timing(glowScale, {
+          toValue: 0.98,
+          duration: 1300,
           easing: Easing.inOut(Easing.sin),
           useNativeDriver: USE_NATIVE_DRIVER,
         }),
       ])
     );
     floatLoop.start();
+    glowLoop.start();
 
     Animated.timing(progressAnim, {
       toValue: 1,
-      duration: 2900,
-      easing: Easing.inOut(Easing.cubic),
+      duration: 2100,
+      easing: Easing.out(Easing.cubic),
       useNativeDriver: false,
     }).start(({ finished }) => {
       if (finished) {
@@ -70,26 +85,55 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onFinish }) => {
 
     return () => {
       floatLoop.stop();
+      glowLoop.stop();
     };
-  }, [floatAnim, progressAnim, onFinish]);
+  }, [floatAnim, glowScale, progressAnim, onFinish]);
 
   const progressWidth = progressAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: ['4%', '100%'],
+    outputRange: ['6%', '100%'],
   });
 
   return (
     <ThemeBackground mode="splash">
       <SafeAreaView style={styles.safeArea}>
         <View style={styles.centerColumn}>
-          {/* Top-center floating character */}
+          {/* Top-center glowing floating Hasi portrait */}
           <Animated.View
             style={{
               transform: [{ translateY: floatAnim }],
               alignItems: 'center',
+              justifyContent: 'center',
+              marginBottom: 10,
             }}
           >
-            <HasiIllustration size={illustrationSize} />
+            <Animated.View
+              style={[
+                styles.auraRing,
+                {
+                  width: portraitSize + 24,
+                  height: portraitSize + 24,
+                  borderRadius: (portraitSize + 24) / 2,
+                  transform: [{ scale: glowScale }],
+                },
+              ]}
+            />
+            <View
+              style={[
+                styles.portraitFrame,
+                {
+                  width: portraitSize,
+                  height: portraitSize,
+                  borderRadius: portraitSize / 2,
+                },
+              ]}
+            >
+              <Image
+                source={HASI_SPLASH_IMG}
+                style={{ width: portraitSize, height: portraitSize }}
+                resizeMode="cover"
+              />
+            </View>
           </Animated.View>
 
           {/* App Wordmark & Subtitle */}
@@ -153,6 +197,23 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     width: '100%',
     maxWidth: 420,
+  },
+  auraRing: {
+    position: 'absolute',
+    backgroundColor: 'rgba(255, 102, 178, 0.28)',
+    borderWidth: 2,
+    borderColor: 'rgba(255, 255, 255, 0.72)',
+  },
+  portraitFrame: {
+    overflow: 'hidden',
+    borderWidth: 4,
+    borderColor: 'rgba(255, 255, 255, 0.92)',
+    backgroundColor: '#FFD6F0',
+    elevation: 10,
+    shadowColor: '#E91E8C',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.32,
+    shadowRadius: 18,
   },
   subtitle: {
     marginTop: 4,

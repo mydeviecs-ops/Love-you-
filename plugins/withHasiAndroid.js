@@ -248,6 +248,8 @@ function ensureManifestServices(manifest, pkg) {
     if (act.$ && (act.$['android:name'] === '.MainActivity' || act.$['android:name'] === `${pkg}.MainActivity`)) {
       act.$['android:showWhenLocked'] = 'true';
       act.$['android:turnScreenOn'] = 'true';
+      act.$['android:launchMode'] = 'singleTask';
+      act.$['android:alwaysRetainTaskState'] = 'true';
       const filters = act['intent-filter'] || [];
       const hasAssist = filters.some((f) =>
         (f.action || []).some((a) => a.$ && a.$['android:name'] === 'android.intent.action.ASSIST')
@@ -692,14 +694,21 @@ class HasiNativeModule(private val reactCtx: ReactApplicationContext) :
             return
         }
         try {
+            // Guarantee microphone foreground service is active BEFORE AudioRecord starts
+            // so Android/Samsung One UI never silences the mic when switching to WhatsApp/YouTube.
+            HasiWakeWordForegroundService.stop(reactCtx.applicationContext)
+            HasiVoiceForegroundService.start(reactCtx.applicationContext)
+            acquireWakeLockInternal()
+
             val sampleRate = 16000
             val minBuf = AudioRecord.getMinBufferSize(
                 sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
             )
-            val bufSize = maxOf(minBuf, 2560)
+            val bufSize = maxOf(minBuf * 2, 5120)
             val sources = intArrayOf(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                 MediaRecorder.AudioSource.VOICE_RECOGNITION,
                 MediaRecorder.AudioSource.MIC
             )
