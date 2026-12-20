@@ -68,6 +68,7 @@ import {
   openNativeAppByName,
   openNativeDevicePanel,
   performNativeAccessibilityAction,
+  playActivationChimeNative,
   playNativeEmergencySiren,
   playYouTubeSongNative,
   releaseNativeWakeLock,
@@ -1868,8 +1869,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         }));
       }
 
-      // Free the microphone if Porcupine wake word was holding it
+      // Free the microphone if Porcupine/PocketSphinx wake word was holding it
       await stopNativeWakeWord();
+      if (!opts?.fromWake) {
+        playActivationChimeNative().catch(() => {});
+      }
       await startVoiceBackgroundServiceNative();
       await acquireNativeWakeLock();
 

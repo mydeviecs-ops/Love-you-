@@ -40,6 +40,7 @@ function ensureManifestPermissions(manifest) {
     'com.android.alarm.permission.SET_ALARM',
     'android.permission.QUERY_ALL_PACKAGES',
     'android.permission.REQUEST_INSTALL_PACKAGES',
+    'android.permission.RECEIVE_BOOT_COMPLETED',
   ];
   for (const name of needed) {
     if (!perms.some((p) => p.$ && p.$['android:name'] === name)) {
@@ -189,7 +190,32 @@ function ensureManifestServices(manifest, pkg) {
       },
     });
   }
+
+  for (const act of activities) {
+    if (act.$ && (act.$['android:name'] === '.MainActivity' || act.$['android:name'] === `${pkg}.MainActivity`)) {
+      act.$['android:showWhenLocked'] = 'true';
+      act.$['android:turnScreenOn'] = 'true';
+    }
+  }
   app.activity = activities;
+
+  const receivers = app.receiver || [];
+  const bootName = `${pkg}.HasiBootReceiver`;
+  if (!receivers.some((r) => r.$ && r.$['android:name'] === bootName)) {
+    receivers.push({
+      $: {
+        'android:name': bootName,
+        'android:enabled': 'true',
+        'android:exported': 'true',
+      },
+      'intent-filter': [
+        {
+          action: [{ $: { 'android:name': 'android.intent.action.BOOT_COMPLETED' } }],
+        },
+      ],
+    });
+  }
+  app.receiver = receivers;
 
   return manifest;
 }
@@ -1286,6 +1312,16 @@ class HasiNativeModule(private val reactCtx: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun playActivationChime(promise: Promise) {
+        try {
+            HasiWakeWordForegroundService.playActivationChime()
+            promise.resolve(true)
+        } catch (_: Exception) {
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
     fun startScreenShare(promise: Promise) {
         try {
             val intent = Intent(reactCtx, HasiScreenCaptureActivity::class.java).apply {
@@ -2225,6 +2261,7 @@ const withHasiAndroid = (config) => {
       fs.writeFileSync(path.join(srcDir, 'HasiScreenCaptureService.kt'), buildScreenCaptureServiceKt(pkg));
       fs.writeFileSync(path.join(srcDir, 'HasiFaceScannerActivity.kt'), buildFaceScannerActivityKt(pkg));
       fs.writeFileSync(path.join(srcDir, 'HasiWakeWordForegroundService.kt'), buildWakeWordForegroundServiceKt(pkg));
+      fs.writeFileSync(path.join(srcDir, 'HasiBootReceiver.kt'), buildBootReceiverKt(pkg));
 
       const xmlDir = path.join(androidRoot, 'app', 'src', 'main', 'res', 'xml');
       fs.mkdirSync(xmlDir, { recursive: true });
@@ -3225,6 +3262,57 @@ class HasiWakeWordForegroundService : Service(), RecognitionListener {
                 ctx.stopService(Intent(ctx, HasiWakeWordForegroundService::class.java))
             } catch (_: Exception) {}
         }
+
+        fun playActivationChime() {
+            thread(start = true) {
+                try {
+                    val sampleRate = 44100
+                    val note1Ms = 95
+                    val note2Ms = 155
+                    val totalSamples = (sampleRate * (note1Ms + note2Ms)) / 1000
+                    val pcm = ShortArray(totalSamples)
+                    val n1Samples = (sampleRate * note1Ms) / 1000
+                    val f1 = 659.25 // E5
+                    val f2 = 987.77 // B5
+
+                    for (i in 0 until totalSamples) {
+                        val isFirst = i < n1Samples
+                        val freq = if (isFirst) f1 else f2
+                        val localIdx = if (isFirst) i else i - n1Samples
+                        val localLen = if (isFirst) n1Samples else (totalSamples - n1Samples)
+                        val progress = localIdx.toDouble() / localLen.coerceAtLeast(1)
+                        val attack = (localIdx / 180.0).coerceAtMost(1.0)
+                        val decay = (1.0 - progress) * (1.0 - progress)
+                        val env = attack * decay * 0.42
+                        val t = localIdx.toDouble() / sampleRate
+                        val s = (Math.sin(2.0 * Math.PI * freq * t) + 0.18 * Math.sin(4.0 * Math.PI * freq * t)) * env
+                        pcm[i] = (s * 32767.0).toInt().coerceIn(-32767, 32767).toShort()
+                    }
+
+                    val track = android.media.AudioTrack.Builder()
+                        .setAudioAttributes(
+                            android.media.AudioAttributes.Builder()
+                                .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build()
+                        )
+                        .setAudioFormat(
+                            android.media.AudioFormat.Builder()
+                                .setSampleRate(sampleRate)
+                                .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                                .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
+                                .build()
+                        )
+                        .setBufferSizeInBytes(pcm.size * 2)
+                        .setTransferMode(android.media.AudioTrack.MODE_STATIC)
+                        .build()
+                    track.write(pcm, 0, pcm.size)
+                    track.play()
+                    Thread.sleep(360)
+                    track.release()
+                } catch (_: Exception) {}
+            }
+        }
     }
 
     private var recognizer: SpeechRecognizer? = null
@@ -3345,6 +3433,20 @@ class HasiWakeWordForegroundService : Service(), RecognitionListener {
                 recognizer?.stop()
             } catch (_: Exception) {}
 
+            // Play sweet ascending chime
+            playActivationChime()
+
+            // Wake up screen even if phone is on lock screen
+            try {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                @Suppress("DEPRECATION")
+                val screenWl = pm?.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
+                    "hasi:screenwake"
+                )
+                screenWl?.acquire(4000L)
+            } catch (_: Exception) {}
+
             // Wake up app & bring MainActivity to front
             try {
                 val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
@@ -3456,6 +3558,23 @@ class HasiWakeWordForegroundService : Service(), RecognitionListener {
             .setContentIntent(pi)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .build()
+    }
+}
+`;
+}
+
+function buildBootReceiverKt(pkg) {
+  return `package ${pkg}
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+
+class HasiBootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
+            HasiWakeWordForegroundService.start(context.applicationContext)
+        }
     }
 }
 `;

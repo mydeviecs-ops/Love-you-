@@ -70,6 +70,7 @@ interface HasiNativeModuleType {
   clearEnrolledFace: () => Promise<boolean>;
   startPocketSphinxWakeWord: () => Promise<boolean>;
   stopPocketSphinxWakeWord: () => Promise<boolean>;
+  playActivationChime: () => Promise<boolean>;
 }
 
 const nativeMod = (
@@ -745,6 +746,15 @@ export async function stopPocketSphinxWakeWordNative(): Promise<boolean> {
   if (Platform.OS !== 'android' || !nativeMod?.stopPocketSphinxWakeWord) return false;
   try {
     return await nativeMod.stopPocketSphinxWakeWord();
+  } catch {
+    return false;
+  }
+}
+
+export async function playActivationChimeNative(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeMod?.playActivationChime) return false;
+  try {
+    return await nativeMod.playActivationChime();
   } catch {
     return false;
   }

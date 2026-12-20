@@ -54,6 +54,13 @@ class AudioStreamService {
   private speaking = false;
   private speakingUntil = 0;
   private playbackEndsAtMs = 0;
+  private pendingPcmChunks: Uint8Array[] = [];
+  private pendingPcmBytes = 0;
+  private pendingFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private residualByte: number | null = null;
+  private lastOutputVolumeCb: ((level01: number) => void) | undefined = undefined;
+  private static readonly MIN_CHUNK_BYTES = 4800; // 100ms @ 24kHz 16-bit mono
+  private static readonly PREBUFFER_BYTES = 9600; // 200ms jitter pre-buffer before start()
 
   private getNativeApi(): NativeAudioApiModule | null {
     if (Platform.OS === 'web') return null;
@@ -451,35 +458,118 @@ class AudioStreamService {
 
   /**
    * Decodes and plays 24 kHz 16-bit LE mono PCM audio output chunks from Gemini 3.8 Live.
+   * Uses jitter pre-buffering, chunk coalescing, soft headroom gain, and de-click fades
+   * to prevent speaker popping/crackling.
    */
   public enqueuePcm24k(
     base64Pcm: string,
     onOutputVolume?: (level01: number) => void
   ): void {
-    const approxBytes = Math.floor((base64Pcm.length * 3) / 4);
-    const sampleCount = Math.floor(approxBytes / 2);
+    const raw = base64ToUint8(base64Pcm);
+    if (raw.byteLength === 0) return;
+
+    // Preserve even-byte alignment across network chunk boundaries
+    let aligned: Uint8Array;
+    if (this.residualByte !== null) {
+      aligned = new Uint8Array(raw.byteLength + 1);
+      aligned[0] = this.residualByte;
+      aligned.set(raw, 1);
+      this.residualByte = null;
+    } else {
+      aligned = raw;
+    }
+    if (aligned.byteLength % 2 === 1) {
+      this.residualByte = aligned[aligned.byteLength - 1];
+      aligned = aligned.subarray(0, aligned.byteLength - 1);
+    }
+    if (aligned.byteLength === 0) return;
+
+    const sampleCount = aligned.byteLength / 2;
     const durationMs = (sampleCount / 24000) * 1000;
     this.playbackEndsAtMs = Math.max(Date.now(), this.playbackEndsAtMs) + durationMs;
 
     if (Platform.OS === 'web') {
-      this.enqueueWebPcm24k(base64Pcm, onOutputVolume);
+      this.enqueueWebPcm24k(uint8ToBase64(aligned), onOutputVolume);
       return;
     }
+
+    this.lastOutputVolumeCb = onOutputVolume;
+    this.pendingPcmChunks.push(aligned);
+    this.pendingPcmBytes += aligned.byteLength;
+
+    if (this.pendingFlushTimer) {
+      clearTimeout(this.pendingFlushTimer);
+      this.pendingFlushTimer = null;
+    }
+
+    const threshold = this.nativeQueueStarted
+      ? AudioStreamService.MIN_CHUNK_BYTES
+      : AudioStreamService.PREBUFFER_BYTES;
+
+    if (this.pendingPcmBytes >= threshold) {
+      this.flushNativePcmQueue();
+    } else {
+      // Short timer guarantees tail end of sentences always plays without stalling
+      this.pendingFlushTimer = setTimeout(() => {
+        this.pendingFlushTimer = null;
+        this.flushNativePcmQueue();
+      }, 95);
+    }
+  }
+
+  private flushNativePcmQueue(): void {
+    if (this.pendingPcmBytes === 0 || this.pendingPcmChunks.length === 0) return;
+
+    const merged = new Uint8Array(this.pendingPcmBytes);
+    let offset = 0;
+    for (const chunk of this.pendingPcmChunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    this.pendingPcmChunks = [];
+    this.pendingPcmBytes = 0;
+
+    // Apply soft headroom limiter (0.86) and tiny 1.5ms fade-in/fade-out to eliminate pops/clicks
+    const sampleCount = merged.byteLength >> 1;
+    const view = new DataView(merged.buffer, merged.byteOffset, merged.byteLength);
+    const fadeSamples = Math.min(36, sampleCount >> 2); // ~1.5ms @ 24kHz
+    let sumSq = 0;
+    for (let i = 0; i < sampleCount; i++) {
+      let s = view.getInt16(i * 2, true) / 32768;
+      let gain = 0.86;
+      if (i < fadeSamples) {
+        gain *= i / fadeSamples;
+      } else if (i >= sampleCount - fadeSamples) {
+        gain *= (sampleCount - 1 - i) / fadeSamples;
+      }
+      s *= gain;
+      // Soft clip guard
+      if (s > 0.95) s = 0.95;
+      else if (s < -0.95) s = -0.95;
+      sumSq += s * s;
+      const out16 = Math.max(-32767, Math.min(32767, Math.round(s * 32767)));
+      view.setInt16(i * 2, out16, true);
+    }
+
+    const cb = this.lastOutputVolumeCb;
+    if (cb && sampleCount > 0) {
+      const rms = Math.sqrt(sumSq / sampleCount);
+      cb(Math.min(1, rms * 4.5));
+    }
+
+    const smoothedB64 = uint8ToBase64(merged);
     const gen = this.playbackGeneration;
     this.nativeEnqueueChain = this.nativeEnqueueChain
       .then(() => {
         if (gen !== this.playbackGeneration) return;
-        return this.enqueueNativePcm24k(base64Pcm, onOutputVolume);
+        return this.enqueueNativePcm24k(smoothedB64);
       })
       .catch((err) => {
         console.warn('[HasiAudio] playback error:', err);
       });
   }
 
-  private async enqueueNativePcm24k(
-    base64Pcm: string,
-    onOutputVolume?: (level01: number) => void
-  ): Promise<void> {
+  private async enqueueNativePcm24k(base64Pcm: string): Promise<void> {
     const api = this.getNativeApi();
     if (!api) return;
 
@@ -515,16 +605,6 @@ class AudioStreamService {
     }
 
     const audioBuffer = await api.decodePCMInBase64(base64Pcm, 24000, 1, true);
-    if (onOutputVolume && audioBuffer.length > 0) {
-      const ch = audioBuffer.getChannelData(0);
-      let sumSq = 0;
-      for (let i = 0; i < ch.length; i++) {
-        sumSq += ch[i] * ch[i];
-      }
-      const rms = Math.sqrt(sumSq / ch.length);
-      onOutputVolume(Math.min(1, rms * 4.5));
-    }
-
     this.nativeQueueNode.enqueueBuffer(audioBuffer);
     if (!this.nativeQueueStarted) {
       this.nativeQueueNode.start(0);
@@ -595,6 +675,14 @@ class AudioStreamService {
   public interruptPlayback(): void {
     this.playbackGeneration += 1;
     this.nativeEnqueueChain = Promise.resolve();
+    if (this.pendingFlushTimer) {
+      clearTimeout(this.pendingFlushTimer);
+      this.pendingFlushTimer = null;
+    }
+    this.pendingPcmChunks = [];
+    this.pendingPcmBytes = 0;
+    this.residualByte = null;
+    this.nativeQueueStarted = false;
     this.playbackEndsAtMs = 0;
     this.speaking = false;
     this.speakingUntil = 0;
