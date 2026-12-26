@@ -1,4 +1,5 @@
 import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
+import { normalizeTextForTts } from './ttsTextNormalizer';
 
 interface HasiNativeModuleType {
   isIgnoringBatteryOptimizations: () => Promise<boolean>;
@@ -130,7 +131,7 @@ export async function setNativeBatteryAnnouncerEnabled(enabled: boolean): Promis
 export async function speakHindiNative(text: string): Promise<boolean> {
   if (Platform.OS !== 'android' || !nativeMod?.speakHindi) return false;
   try {
-    return await nativeMod.speakHindi(text);
+    return await nativeMod.speakHindi(normalizeTextForTts(text, 'hi'));
   } catch {
     return false;
   }
@@ -142,7 +143,7 @@ export async function speakWithLangNative(
 ): Promise<boolean> {
   if (Platform.OS !== 'android' || !nativeMod?.speakWithLang) return false;
   try {
-    return await nativeMod.speakWithLang(text, lang);
+    return await nativeMod.speakWithLang(normalizeTextForTts(text, lang), lang);
   } catch {
     return false;
   }

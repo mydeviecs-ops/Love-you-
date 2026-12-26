@@ -288,6 +288,7 @@ function ensureManifestServices(manifest, pkg) {
 
 const YOUTUBE_PLAYER_DEP = 'implementation("com.pierfrancescosoffritti.androidyoutubeplayer:core:12.1.1")';
 const POCKETSPHINX_DEP = 'implementation(files("libs/pocketsphinx-android-5prealpha-release.aar"))';
+const ONNXRUNTIME_DEP = 'implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")';
 
 function addPorcupineDependency(buildGradle) {
   let out = buildGradle;
@@ -307,6 +308,12 @@ function addPorcupineDependency(buildGradle) {
     out = out.replace(
       /dependencies\s*\{/,
       `dependencies {\n    ${POCKETSPHINX_DEP}`
+    );
+  }
+  if (!out.includes('com.microsoft.onnxruntime:onnxruntime-android')) {
+    out = out.replace(
+      /dependencies\s*\{/,
+      `dependencies {\n    ${ONNXRUNTIME_DEP}`
     );
   }
   return out;
@@ -735,6 +742,22 @@ class HasiNativeModule(private val reactCtx: ReactApplicationContext) :
                 return
             }
             audioRecord = rec
+            // Attach hardware Echo Cancellation, Noise Suppression, and Automatic Gain Control (WebRTC-class DSP)
+            try {
+                val sid = rec.audioSessionId
+                if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+                    val aec = android.media.audiofx.AcousticEchoCanceler.create(sid)
+                    aec?.enabled = true
+                }
+                if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
+                    val ns = android.media.audiofx.NoiseSuppressor.create(sid)
+                    ns?.enabled = true
+                }
+                if (android.media.audiofx.AutomaticGainControl.isAvailable()) {
+                    val agc = android.media.audiofx.AutomaticGainControl.create(sid)
+                    agc?.enabled = true
+                }
+            } catch (_: Exception) {}
             pcmRunning = true
             rec.startRecording()
             pcmThread = thread(start = true, name = "hasi-pcm-mic") {
@@ -2443,6 +2466,26 @@ const withHasiAndroid = (config) => {
       if (fs.existsSync(psModelSrc)) {
         fs.cpSync(psModelSrc, psModelDst, { recursive: true, force: true });
       }
+
+      // Copy bundled fonts (JetBrains Mono, Lilita One, Nunito, Rajdhani)
+      const fontsSrc = path.join(projectRoot, 'assets', 'fonts');
+      if (fs.existsSync(fontsSrc)) {
+        fs.cpSync(fontsSrc, path.join(androidAssetsDir, 'fonts'), { recursive: true, force: true });
+      }
+
+      // Copy curated Microsoft Fluent Emoji SVGs
+      const feSrc = path.join(projectRoot, 'assets', 'fluent-emoji');
+      if (fs.existsSync(feSrc)) {
+        fs.cpSync(feSrc, path.join(androidAssetsDir, 'fluent-emoji'), { recursive: true, force: true });
+      }
+
+      // Copy DTLN-aec 128 TFLite models & YAMNet class map
+      const modelsSrc = path.join(projectRoot, 'assets', 'models');
+      if (fs.existsSync(modelsSrc)) {
+        fs.cpSync(modelsSrc, path.join(androidAssetsDir, 'models'), { recursive: true, force: true });
+      }
+
+      fs.writeFileSync(path.join(srcDir, 'HasiMlBackend.kt'), buildMlBackendKt(pkg));
       return mod;
     },
   ]);
@@ -3809,6 +3852,52 @@ class HasiRecognitionService : RecognitionService() {
     override fun onStartListening(recognizerIntent: Intent?, listener: Callback?) {}
     override fun onCancel(listener: Callback?) {}
     override fun onStopListening(listener: Callback?) {}
+}
+`;
+}
+
+function buildMlBackendKt(pkg) {
+  return `package ${pkg}
+
+import android.content.Context
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
+import ai.onnxruntime.OrtEnvironment
+
+object HasiMlBackend {
+    @Volatile private var ortEnv: OrtEnvironment? = null
+
+    fun ensureOrtInitialized(): Boolean {
+        return try {
+            if (ortEnv == null) {
+                ortEnv = OrtEnvironment.getEnvironment()
+            }
+            ortEnv != null
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun hasAsset(ctx: Context, assetPath: String): Boolean {
+        return try {
+            ctx.assets.open(assetPath).use { true }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun countAssets(ctx: Context, folder: String): Int {
+        return try {
+            ctx.assets.list(folder)?.size ?: 0
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    fun isAecAvailable(): Boolean = try { AcousticEchoCanceler.isAvailable() } catch (_: Exception) { false }
+    fun isNsAvailable(): Boolean = try { NoiseSuppressor.isAvailable() } catch (_: Exception) { false }
+    fun isAgcAvailable(): Boolean = try { AutomaticGainControl.isAvailable() } catch (_: Exception) { false }
 }
 `;
 }
