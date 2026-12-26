@@ -53,6 +53,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { GlassCard, PinkButton } from '../components/GlassCard';
 import { VoiceGuardianCard } from '../components/VoiceGuardianCard';
+import { MithiTtsCard } from '../components/MithiTtsCard';
 import * as LocalAuthentication from 'expo-local-authentication';
 import {
   ALL_GEMINI_VOICES,
@@ -1865,6 +1866,7 @@ export const SettingsScreen: React.FC = () => {
 
         {expandedSection === 'VoiceChange' && (
           <View style={styles.sectionBody}>
+            <MithiTtsCard />
             <GlassCard strong style={styles.card}>
               <Text style={styles.cardTitle}>
                 12 Cute Female Voices (Girlfriend Mode)

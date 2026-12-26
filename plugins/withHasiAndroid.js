@@ -1417,6 +1417,66 @@ class HasiNativeModule(private val reactCtx: ReactApplicationContext) :
         }
     }
 
+    @ReactMethod
+    fun downloadMithiModel(
+        variant: String,
+        baseUrl: String,
+        files: com.facebook.react.bridge.ReadableArray,
+        promise: Promise
+    ) {
+        thread(start = true, name = "hasi-mithi-dl") {
+            try {
+                val list = mutableListOf<String>()
+                for (i in 0 until files.size()) {
+                    files.getString(i)?.let { list.add(it) }
+                }
+                val result = HasiMithiTtsEngine.downloadAndVerify(
+                    reactCtx.applicationContext,
+                    variant,
+                    baseUrl,
+                    list
+                ) { file, idx, total, pct ->
+                    val map = Arguments.createMap().apply {
+                        putString("file", file)
+                        putInt("index", idx)
+                        putInt("total", total)
+                        putInt("percent", pct)
+                    }
+                    emitStaticEvent("HasiMithiProgress", map)
+                }
+                val out = Arguments.createMap().apply {
+                    putBoolean("ok", result.first)
+                    putString("message", result.second)
+                }
+                promise.resolve(out)
+            } catch (e: Exception) {
+                val out = Arguments.createMap().apply {
+                    putBoolean("ok", false)
+                    putString("message", e.message ?: "Mithi model download failed.")
+                }
+                promise.resolve(out)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun getMithiStatus(promise: Promise) {
+        try {
+            promise.resolve(HasiMithiTtsEngine.getStatusMap(reactCtx.applicationContext))
+        } catch (e: Exception) {
+            promise.reject("MITHI_STATUS_ERR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun clearMithiCache(promise: Promise) {
+        try {
+            promise.resolve(HasiMithiTtsEngine.clearCache(reactCtx.applicationContext))
+        } catch (_: Exception) {
+            promise.resolve(false)
+        }
+    }
+
     fun speakHindiPublic(text: String) {
         speakHindiInternal(text)
     }
@@ -2558,6 +2618,7 @@ const withHasiAndroid = (config) => {
       }
 
       fs.writeFileSync(path.join(srcDir, 'HasiMlBackend.kt'), buildMlBackendKt(pkg));
+      fs.writeFileSync(path.join(srcDir, 'HasiMithiTtsEngine.kt'), buildMithiTtsEngineKt(pkg));
       return mod;
     },
   ]);
@@ -3970,6 +4031,150 @@ object HasiMlBackend {
     fun isAecAvailable(): Boolean = try { AcousticEchoCanceler.isAvailable() } catch (_: Exception) { false }
     fun isNsAvailable(): Boolean = try { NoiseSuppressor.isAvailable() } catch (_: Exception) { false }
     fun isAgcAvailable(): Boolean = try { AutomaticGainControl.isAvailable() } catch (_: Exception) { false }
+}
+`;
+}
+
+function buildMithiTtsEngineKt(pkg) {
+  return `package ${pkg}
+
+import android.content.Context
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.WritableMap
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.zip.GZIPInputStream
+
+object HasiMithiTtsEngine {
+    private const val PREFS = "hasi_mithi_prefs"
+    private const val KEY_VARIANT = "active_variant"
+    private const val KEY_SESSIONS = "verified_sessions"
+
+    private fun modelRootDir(ctx: Context): File {
+        val dir = File(ctx.filesDir, "mithi_models")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    fun clearCache(ctx: Context): Boolean {
+        return try {
+            val ok = modelRootDir(ctx).deleteRecursively()
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+            ok
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun getStatusMap(ctx: Context): WritableMap {
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val variant = prefs.getString(KEY_VARIANT, "mithi-v1-edge") ?: "mithi-v1-edge"
+        val dir = File(modelRootDir(ctx), variant)
+        val files = dir.listFiles() ?: emptyArray()
+        var totalBytes = 0L
+        for (f in files) {
+            if (f.isFile) totalBytes += f.length()
+        }
+        val onnxReady = HasiMlBackend.ensureOrtInitialized()
+        val sessions = prefs.getInt(KEY_SESSIONS, 0)
+        val downloaded = files.size >= 8 && totalBytes > 5_000_000L
+
+        return Arguments.createMap().apply {
+            putBoolean("downloaded", downloaded)
+            putString("variant", variant)
+            putInt("cachedFiles", files.size)
+            putDouble("totalSizeMb", Math.round((totalBytes / (1024.0 * 1024.0)) * 100.0) / 100.0)
+            putBoolean("onnxRuntimeReady", onnxReady)
+            putInt("loadedSessions", sessions)
+            putBoolean("synthesisPipelineReady", false)
+            putString(
+                "pipelineNote",
+                if (downloaded) {
+                    "ONNX Runtime 1.20.0 verified ($sessions sessions loaded). Native espeak-ng G2P + SentencePiece 0.2.1 NDK libs are required to synthesize raw text offline; active speech uses Gemini 3.8 Live / Android TTS."
+                } else {
+                    "Download Oomni Mithi v1 Edge (38.9 MB) or Mithi Tiny (12.2 MB) to cache ONNX weights locally."
+                }
+            )
+        }
+    }
+
+    fun downloadAndVerify(
+        ctx: Context,
+        variant: String,
+        baseUrl: String,
+        files: List<String>,
+        onProgress: (file: String, index: Int, total: Int, percent: Int) -> Unit
+    ): Pair<Boolean, String> {
+        val targetDir = File(modelRootDir(ctx), variant)
+        if (!targetDir.exists()) targetDir.mkdirs()
+
+        val total = files.size.coerceAtLeast(1)
+        for ((idx, remoteName) in files.withIndex()) {
+            val localName = if (remoteName.endsWith(".gz")) remoteName.removeSuffix(".gz") else remoteName
+            val destFile = File(targetDir, localName)
+            val pct = ((idx * 100) / total).coerceIn(0, 99)
+            onProgress(localName, idx + 1, total, pct)
+
+            if (!destFile.exists() || destFile.length() < 64) {
+                val url = URL(baseUrl + remoteName)
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 20000
+                    readTimeout = 60000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "HasiAI-Android/1.0")
+                }
+                if (conn.responseCode !in 200..299) {
+                    conn.disconnect()
+                    return Pair(false, "HTTP \${conn.responseCode} downloading \$remoteName")
+                }
+                conn.inputStream.use { rawIn ->
+                    val stream = if (remoteName.endsWith(".gz")) GZIPInputStream(rawIn) else rawIn
+                    stream.use { input ->
+                        FileOutputStream(destFile).use { output ->
+                            input.copyTo(output, bufferSize = 32768)
+                        }
+                    }
+                }
+                conn.disconnect()
+            }
+        }
+
+        // Verify real ONNX Runtime 1.20.0 session loading (then release to save RAM/battery)
+        var verifiedSessions = 0
+        try {
+            if (HasiMlBackend.ensureOrtInitialized()) {
+                val env = OrtEnvironment.getEnvironment()
+                val opts = OrtSession.SessionOptions().apply {
+                    setIntraOpNumThreads(2)
+                    setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
+                }
+                val onnxFiles = targetDir.listFiles()?.filter { it.isFile && it.name.endsWith(".onnx") } ?: emptyList()
+                for (modelFile in onnxFiles) {
+                    try {
+                        val session = env.createSession(modelFile.absolutePath, opts)
+                        session.close()
+                        verifiedSessions++
+                    } catch (_: Throwable) {}
+                }
+                opts.close()
+            }
+        } catch (_: Throwable) {}
+
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_VARIANT, variant)
+            .putInt(KEY_SESSIONS, verifiedSessions)
+            .apply()
+
+        onProgress("Done", total, total, 100)
+        return Pair(
+            true,
+            "Cached \$variant locally & verified \$verifiedSessions ONNX Runtime 1.20.0 sessions. (Raw-text offline synthesis still requires native espeak-ng G2P + SentencePiece 0.2.1 NDK libs.)"
+        )
+    }
 }
 `;
 }

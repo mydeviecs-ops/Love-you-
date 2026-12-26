@@ -73,6 +73,22 @@ interface HasiNativeModuleType {
   stopPocketSphinxWakeWord: () => Promise<boolean>;
   playActivationChime: () => Promise<boolean>;
   saveWebsiteAndOpen: (fileName: string, htmlContent: string) => Promise<string>;
+  downloadMithiModel: (
+    variant: string,
+    baseUrl: string,
+    files: string[]
+  ) => Promise<{ ok: boolean; message: string }>;
+  getMithiStatus: () => Promise<{
+    downloaded: boolean;
+    variant: string;
+    cachedFiles: number;
+    totalSizeMb: number;
+    onnxRuntimeReady: boolean;
+    loadedSessions: number;
+    synthesisPipelineReady: boolean;
+    pipelineNote: string;
+  }>;
+  clearMithiCache: () => Promise<boolean>;
 }
 
 const nativeMod = (
@@ -772,6 +788,72 @@ export async function saveWebsiteAndOpenNative(
   } catch {
     return null;
   }
+}
+
+export async function downloadMithiModelNative(
+  variant: string,
+  baseUrl: string,
+  files: string[]
+): Promise<{ ok: boolean; message: string }> {
+  if (Platform.OS !== 'android' || !nativeMod?.downloadMithiModel) {
+    return {
+      ok: false,
+      message: 'Mithi ONNX model download requires the Android APK.',
+    };
+  }
+  try {
+    return await nativeMod.downloadMithiModel(variant, baseUrl, files);
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Download failed.',
+    };
+  }
+}
+
+export async function getMithiStatusNative(): Promise<{
+  downloaded: boolean;
+  variant: string;
+  cachedFiles: number;
+  totalSizeMb: number;
+  onnxRuntimeReady: boolean;
+  loadedSessions: number;
+  synthesisPipelineReady: boolean;
+  pipelineNote: string;
+} | null> {
+  if (Platform.OS !== 'android' || !nativeMod?.getMithiStatus) return null;
+  try {
+    return await nativeMod.getMithiStatus();
+  } catch {
+    return null;
+  }
+}
+
+export async function clearMithiCacheNative(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeMod?.clearMithiCache) return false;
+  try {
+    return await nativeMod.clearMithiCache();
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeMithiProgress(
+  cb: (evt: { file: string; index: number; total: number; percent: number }) => void
+): () => void {
+  if (Platform.OS !== 'android' || !emitter) return () => {};
+  const sub = emitter.addListener('HasiMithiProgress', (evt) => {
+    const e = evt as unknown as Record<string, unknown>;
+    if (e && typeof e.file === 'string') {
+      cb({
+        file: e.file,
+        index: Number(e.index || 0),
+        total: Number(e.total || 1),
+        percent: Number(e.percent || 0),
+      });
+    }
+  });
+  return () => sub.remove();
 }
 
 
