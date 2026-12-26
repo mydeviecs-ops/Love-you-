@@ -2191,35 +2191,99 @@ class HasiAccessibilityService : AccessibilityService() {
         return tryScroll(root)
     }
 
+    private fun tapScreenPoint(x: Float, y: Float): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.N) return false
+        return try {
+            val path = android.graphics.Path().apply { moveTo(x, y) }
+            val stroke = android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 80)
+            val gesture = android.accessibilityservice.GestureDescription.Builder().addStroke(stroke).build()
+            dispatchGesture(gesture, null, null)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun clickNodeByText(target: String): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val matches = root.findAccessibilityNodeInfosByText(target)
-        for (node in matches) {
-            var cur: AccessibilityNodeInfo? = node
-            while (cur != null) {
-                if (cur.isClickable) {
-                    if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        val needle = target.trim().lowercase()
+        if (needle.isEmpty()) return false
+        val roots = mutableListOf<AccessibilityNodeInfo>()
+        try {
+            rootInActiveWindow?.let { roots.add(it) }
+            windows?.forEach { w -> w.root?.let { if (!roots.contains(it)) roots.add(it) } }
+        } catch (_: Exception) {}
+
+        // 1) Fast system text search + clickable ancestor walk
+        for (root in roots) {
+            val matches = try { root.findAccessibilityNodeInfosByText(target) } catch (_: Exception) { emptyList() }
+            for (node in matches) {
+                var cur: AccessibilityNodeInfo? = node
+                while (cur != null) {
+                    if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                    cur = cur.parent
                 }
+                val rect = android.graphics.Rect()
+                node.getBoundsInScreen(rect)
+                if (!rect.isEmpty && tapScreenPoint(rect.exactCenterX(), rect.exactCenterY())) return true
+            }
+        }
+
+        // 2) Recursive case-insensitive search across text + contentDescription (handles WebViews, Flipkart, Meesho, Amazon)
+        fun findMatch(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (node == null) return null
+            val t = node.text?.toString()?.trim()?.lowercase() ?: ""
+            val d = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+            if ((t.isNotEmpty() && t.contains(needle)) || (d.isNotEmpty() && d.contains(needle))) {
+                return node
+            }
+            for (i in 0 until node.childCount) {
+                val found = findMatch(node.getChild(i))
+                if (found != null) return found
+            }
+            return null
+        }
+
+        for (root in roots) {
+            val matched = findMatch(root) ?: continue
+            var cur: AccessibilityNodeInfo? = matched
+            while (cur != null) {
+                if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
                 cur = cur.parent
             }
+            val rect = android.graphics.Rect()
+            matched.getBoundsInScreen(rect)
+            if (!rect.isEmpty && tapScreenPoint(rect.exactCenterX(), rect.exactCenterY())) return true
         }
         return false
     }
 
     private fun typeTextFocused(text: String): Boolean {
         val root = rootInActiveWindow ?: return false
-        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        var target: AccessibilityNodeInfo? = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (target == null) {
+            fun findEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                if (node == null) return null
+                if (node.isEditable || (node.className?.toString()?.contains("EditText") == true)) return node
+                for (i in 0 until node.childCount) {
+                    val found = findEditable(node.getChild(i))
+                    if (found != null) return found
+                }
+                return null
+            }
+            target = findEditable(root)
+            target?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            target?.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        }
+        if (target == null) return false
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        return focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
     fun autoTapFirstYouTubeResult(): Boolean {
         val root = rootInActiveWindow ?: return false
         val pkgName = root.packageName?.toString() ?: ""
         if (!pkgName.contains("youtube")) return false
-        // Find first large clickable video item in YouTube search results
         fun findFirstVideo(node: AccessibilityNodeInfo?): Boolean {
             if (node == null) return false
             val desc = node.contentDescription?.toString() ?: ""
@@ -2240,11 +2304,19 @@ class HasiAccessibilityService : AccessibilityService() {
         val pkgName = root.packageName?.toString() ?: ""
         if (pkgName.isNotEmpty()) sb.append("App: ").append(pkgName).append("\\n")
         fun collect(node: AccessibilityNodeInfo?) {
-            if (node == null || sb.length > 3000) return
+            if (node == null || sb.length > 4500) return
             val t = node.text?.toString()?.trim()
             val d = node.contentDescription?.toString()?.trim()
-            if (!t.isNullOrEmpty()) sb.append(t).append(" | ")
-            else if (!d.isNullOrEmpty()) sb.append(d).append(" | ")
+            val label = if (!t.isNullOrEmpty()) t else if (!d.isNullOrEmpty()) d else ""
+            if (label.isNotEmpty()) {
+                when {
+                    node.isEditable -> sb.append("[INPUT: ").append(label).append("] | ")
+                    node.isClickable -> sb.append("[BTN: ").append(label).append("] | ")
+                    else -> sb.append(label).append(" | ")
+                }
+            } else if (node.isEditable) {
+                sb.append("[INPUT: empty] | ")
+            }
             for (i in 0 until node.childCount) {
                 collect(node.getChild(i))
             }

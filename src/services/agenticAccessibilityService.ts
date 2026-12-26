@@ -368,8 +368,8 @@ export async function runFastShoppingFlow(options: {
     };
   }
 
-  // Wait briefly for search results page to settle
-  await delay(1400);
+  // Wait for shopping app / deep-link search results page to load cleanly
+  await delay(2500);
 
   const paymentRule =
     payment === 'upi'
@@ -380,19 +380,20 @@ export async function runFastShoppingFlow(options: {
 
   const goal = [
     `FAST SHOPPING ON ${appLabel} (search results are ALREADY open — do NOT search again):`,
-    `1) Immediately pick the best matching product for "${product}" from the visible results.`,
-    `2) Quickly tap "Add to Cart" (or "Buy Now") and proceed directly to Cart / Checkout.`,
+    `0) If the screen is still loading or blank, call "wait" once. If a popup asks "Continue in app" or "Open app" or "Allow", click it immediately.`,
+    `1) Immediately pick the best matching product for "${product}" from the visible [BTN: ...] items. If the first result is below the fold, scroll_down once.`,
+    `2) On the product page, quickly click "Add to Cart" / "Add to Bag" / "Buy Now" (scroll_down once if not visible) and go straight to Cart / Checkout / Continue.`,
     addr
       ? `3) Select the delivery address matching "${addr}".`
-      : `3) Keep the default saved delivery address.`,
+      : `3) Keep the default saved delivery address and tap Deliver Here / Continue.`,
     `4) ${paymentRule}`,
-    `Do NOT waste steps hunting for search bars or scrolling unnecessarily.`,
+    `NEVER stop early or sit idle after opening the app — keep executing steps until reaching the payment screen!`,
   ].join(' ');
 
   return runAgenticAccessibilityLoop({
     apiKey: options.apiKey,
     goal,
-    maxSteps: 10,
+    maxSteps: 12,
     onStep: options.onStep,
   });
 }
