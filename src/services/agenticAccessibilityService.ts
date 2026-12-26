@@ -330,3 +330,69 @@ export async function runAgenticAccessibilityLoop(options: {
     steps,
   };
 }
+
+export async function runFastShoppingFlow(options: {
+  apiKey: string;
+  app: string;
+  product: string;
+  paymentMethod?: 'cod' | 'upi' | 'ask';
+  deliveryAddress?: string;
+  openUrl: (url: string) => Promise<void>;
+  onStep?: (record: AgenticStepRecord) => void;
+}): Promise<AgenticLoopResult> {
+  const normalizedApp = options.app.trim().toLowerCase();
+  const product = options.product.trim();
+  const encoded = encodeURIComponent(product);
+  const payment = options.paymentMethod || 'ask';
+  const addr = (options.deliveryAddress || '').trim();
+
+  // Direct search deep-links skip slow UI search-bar hunting completely
+  let searchUrl = `https://www.amazon.in/s?k=${encoded}`;
+  let appLabel = 'Amazon';
+  if (normalizedApp.includes('flipkart')) {
+    searchUrl = `https://www.flipkart.com/search?q=${encoded}`;
+    appLabel = 'Flipkart';
+  } else if (normalizedApp.includes('meesho')) {
+    searchUrl = `https://www.meesho.com/search?q=${encoded}`;
+    appLabel = 'Meesho';
+  }
+
+  try {
+    await options.openUrl(searchUrl);
+  } catch {
+    return {
+      ok: false,
+      status: 'failed',
+      summary: `Could not open ${appLabel} search for "${product}".`,
+      steps: [],
+    };
+  }
+
+  // Wait briefly for search results page to settle
+  await delay(1400);
+
+  const paymentRule =
+    payment === 'upi'
+      ? 'Payment is UPI: stop IMMEDIATELY at the UPI payment gateway / UPI app selection screen and return need_confirmation asking the user to complete the UPI payment securely themselves. NEVER enter UPI PIN or OTP.'
+      : payment === 'cod'
+      ? 'Payment is Cash on Delivery (COD): select Cash on Delivery / Pay on Delivery at checkout. Before tapping the final irreversible Place Order button, call need_confirmation summarizing product, price, and address for user approval.'
+      : 'Payment method not specified: stop at checkout payment options and call need_confirmation asking whether the user prefers Cash on Delivery or UPI.';
+
+  const goal = [
+    `FAST SHOPPING ON ${appLabel} (search results are ALREADY open — do NOT search again):`,
+    `1) Immediately pick the best matching product for "${product}" from the visible results.`,
+    `2) Quickly tap "Add to Cart" (or "Buy Now") and proceed directly to Cart / Checkout.`,
+    addr
+      ? `3) Select the delivery address matching "${addr}".`
+      : `3) Keep the default saved delivery address.`,
+    `4) ${paymentRule}`,
+    `Do NOT waste steps hunting for search bars or scrolling unnecessarily.`,
+  ].join(' ');
+
+  return runAgenticAccessibilityLoop({
+    apiKey: options.apiKey,
+    goal,
+    maxSteps: 10,
+    onStep: options.onStep,
+  });
+}

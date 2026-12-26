@@ -70,6 +70,21 @@ export interface PersonalSettings {
   geminiApiKey: string;
 }
 
+export type EmotionalExpression =
+  | 'Auto'
+  | 'Loving'
+  | 'Happy'
+  | 'Caring'
+  | 'Excited'
+  | 'Calm'
+  | 'Empathetic'
+  | 'Angry'
+  | 'Curious'
+  | 'Teasing'
+  | 'Shy'
+  | 'Proud'
+  | 'Motivation';
+
 export interface AdvancedSettings {
   theme: ThemePreset;
   appearance: {
@@ -84,6 +99,7 @@ export interface AdvancedSettings {
     autoListenOnOrb: boolean;
     proactiveGreetings: boolean;
     languageStyle: LanguageStyle;
+    emotionalExpression?: EmotionalExpression;
     personality: string;
     echoGuard: boolean;
     wakeEnabled: boolean;

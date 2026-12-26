@@ -592,6 +592,33 @@ const HASI_PHONE_TOOLS = [
         },
       },
       {
+        name: 'shop_product',
+        description:
+          'Fast shopping automation for Flipkart, Meesho, or Amazon. Directly opens search results for the product via deep-link (no slow search-bar hunting), picks the matching product, adds to cart, goes to checkout, sets the provided delivery address, and handles payment: for Cash on Delivery proceeds to order confirmation; for UPI stops right at the UPI payment gateway and asks the user to complete payment manually.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            app: {
+              type: 'STRING',
+              description: 'One of: Flipkart, Meesho, Amazon',
+            },
+            product: {
+              type: 'STRING',
+              description: 'Product name or query to search and buy',
+            },
+            paymentMethod: {
+              type: 'STRING',
+              description: 'One of: cod, upi, ask',
+            },
+            deliveryAddress: {
+              type: 'STRING',
+              description: 'Optional delivery address label or snippet to select at checkout',
+            },
+          },
+          required: ['app', 'product'],
+        },
+      },
+      {
         name: 'schedule_reminder',
         description:
           'Schedules a real local phone notification reminder (requires Notifications permission).',

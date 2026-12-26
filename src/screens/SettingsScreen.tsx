@@ -72,12 +72,29 @@ import {
 import { HasiColors, HasiRadii } from '../theme/theme';
 import {
   AdvancedSettings,
+  EmotionalExpression,
   GeminiVoiceName,
   PermissionKey,
   PersonalSettings,
   SettingsTab,
   ThemePreset,
 } from '../types/app';
+
+const EMOTIONAL_EXPRESSIONS: EmotionalExpression[] = [
+  'Auto',
+  'Loving',
+  'Happy',
+  'Caring',
+  'Excited',
+  'Calm',
+  'Empathetic',
+  'Angry',
+  'Curious',
+  'Teasing',
+  'Shy',
+  'Proud',
+  'Motivation',
+];
 
 const TABS: Array<{ key: SettingsTab; label: string }> = [
   { key: 'Personal', label: 'Personal' },
@@ -903,6 +920,35 @@ export const SettingsScreen: React.FC = () => {
                         style={[styles.chipText, active && { color: '#FFFFFF' }]}
                       >
                         {ls}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <Text style={styles.fieldLabel}>Emotional Speaking Expression:</Text>
+              <Text style={styles.hintText}>
+                Auto is on: Hasi analyses what you say and automatically picks the fitting emotion, pitch and speed for every reply. Just tap an option to switch — nothing else to save.
+              </Text>
+              <View style={styles.chipsRow}>
+                {EMOTIONAL_EXPRESSIONS.map((expr) => {
+                  const active =
+                    (settings.advanced.behaviour.emotionalExpression || 'Auto') === expr;
+                  return (
+                    <Pressable
+                      key={expr}
+                      onPress={() =>
+                        updateAdvancedSettings((prev) => ({
+                          ...prev,
+                          behaviour: { ...prev.behaviour, emotionalExpression: expr },
+                        }))
+                      }
+                      style={[styles.chip, active && styles.chipActive]}
+                    >
+                      <Text
+                        style={[styles.chipText, active && { color: '#FFFFFF' }]}
+                      >
+                        {expr}
                       </Text>
                     </Pressable>
                   );

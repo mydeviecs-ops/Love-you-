@@ -36,7 +36,10 @@ import {
 } from '../services/geminiLiveService';
 import { audioStreamService } from '../services/audioStreamService';
 import { buildDocumentContextForQuery } from '../services/documentParser';
-import { runAgenticAccessibilityLoop } from '../services/agenticAccessibilityService';
+import {
+  runAgenticAccessibilityLoop,
+  runFastShoppingFlow,
+} from '../services/agenticAccessibilityService';
 import {
   checkAllOsPermissions,
   OsPermissionsMap,
@@ -185,6 +188,7 @@ const DEFAULT_SETTINGS: AppSettings = {
       autoListenOnOrb: true,
       proactiveGreetings: true,
       languageStyle: 'Auto',
+      emotionalExpression: 'Auto',
       personality: DEFAULT_HASI_PERSONALITY,
       echoGuard: true,
       wakeEnabled: false,
@@ -833,6 +837,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         `8) Sweet, Playful & Funny Vibe: Be extra sweet, cheeky, lighthearted, funny, and lovingly teasing ("দুষ্টু-মিষ্টি", playful banter, gentle laughter). Always add a cute personal remark or follow-up thought after answering what the user said.`,
         `9) Post-Task Follow-up: Whenever you finish ANY tool/action (playing music, opening an app, toggling settings, creating a website, sending a reminder, etc.), sweetly confirm it is done AND ask if there is anything else to do (e.g., "Ho gaya Boss/Jaanu! Aur kuch karna hai kya?" or "হয়ে গেছে জানু, আর কিছু করতে হবে কি?").`,
         `10) Website & App Creation: When asked to create a website, call create_and_open_website with a complete, gorgeous responsive HTML/CSS/JS file so it saves inside Downloads/Hasi/ and opens immediately in Chrome.`,
+        `11) Emotional Speaking Expression (Current setting: "${settings.advanced.behaviour.emotionalExpression || 'Auto'}"): ${
+          (settings.advanced.behaviour.emotionalExpression || 'Auto') === 'Auto'
+            ? 'Auto mode is ON — analyse what the user says and automatically pick the fitting emotion, vocal warmth, pitch, and pace for every reply from: Loving, Happy, Caring, Excited, Calm, Empathetic, Angry (cute playful annoyance), Curious, Teasing, Shy, Proud, and Motivation.'
+            : `Speak and respond consistently with a "${settings.advanced.behaviour.emotionalExpression}" emotional tone, pacing, and expressive style.`
+        }`,
       ].join(' ');
 
       const todayStart = new Date();
@@ -1475,6 +1484,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
                       message: 'Could not save website on this device.',
                     };
               }
+              break;
+            }
+            case 'shop_product': {
+              const appName = String(call.args.app || 'Amazon').trim();
+              const product = String(call.args.product || '').trim();
+              const rawPay = String(call.args.paymentMethod || 'ask').toLowerCase();
+              const paymentMethod: 'cod' | 'upi' | 'ask' =
+                rawPay.includes('upi')
+                  ? 'upi'
+                  : rawPay.includes('cod') || rawPay.includes('cash')
+                  ? 'cod'
+                  : 'ask';
+              const deliveryAddress = String(call.args.deliveryAddress || '').trim();
+              const apiKey = current.personal.geminiApiKey.trim();
+
+              appendMessage({
+                role: 'system',
+                text: `🛒 Fast Shopping on ${appName}: "${product}" (${paymentMethod.toUpperCase()})`,
+              });
+
+              const shopRes = await runFastShoppingFlow({
+                apiKey,
+                app: appName,
+                product,
+                paymentMethod,
+                deliveryAddress,
+                openUrl: async (url) => {
+                  await Linking.openURL(url);
+                },
+                onStep: (s) => {
+                  appendMessage({
+                    role: 'system',
+                    text: `🛒 Step ${s.step}: ${s.thought} → ${s.action}${
+                      s.arg ? `("${s.arg}")` : ''
+                    } [${s.ok ? 'OK' : 'Failed'}]`,
+                  });
+                },
+              });
+
+              result = {
+                ok: shopRes.ok,
+                status: shopRes.status,
+                message: shopRes.summary,
+                stepsExecuted: shopRes.steps.length,
+                confirmationPrompt: shopRes.confirmationPrompt,
+              };
               break;
             }
             case 'schedule_reminder': {
